@@ -1,0 +1,257 @@
+# NeonQuest HQ — Status
+
+A persistent RPG layer for **Armagetron Advanced** (the open-source 3D Tron-style light-cycle game). Players see normal cycle gameplay; an external Node script reads the server's `ladderlog` event stream and reacts with console commands (`SPAWN_ZONE`, `KILL`, `CONSOLE_MESSAGE`, `INCLUDE`, …) to overlay a deep RPG layer — 2000+ spells, 1000 levels, items, persistent character progression, and a planned real-money marketplace.
+
+**Design philosophy** lives in [`neonquest_roadmap.md`](./neonquest_roadmap.md). Short version: **spells as spectacle, movement as resolution**. Exponential level scaling produces massive power differences, balanced by counter-spell mechanics that match category-for-category — so peak fights collapse into a light-cycle skill showdown when both players exhaust mana.
+
+This document is the snapshot — what's built, what's pending, how to run it. Update it as the project evolves.
+
+---
+
+## Stack
+
+| Layer | Choice | Notes |
+|---|---|---|
+| Game engine | `codefossa/armagetronad:latest` (Docker) | amd64-only; emulated on Apple Silicon |
+| Scripting | Node 22 LTS + TypeScript (strict) | ESM, NodeNext modules |
+| DB | Postgres 16 via Prisma 5 | Single-file schema + migrations folder |
+| Logger | Winston | File transport at `logs/neonquest.log` (host-mounted) + stderr |
+| Orchestration | Docker Compose | `armagetron` + `postgres` services |
+| Tests | Vitest | 25 unit tests covering parser, command emitter, level math, crafting |
+
+**Stack rationale lives in** `/Users/aaditya/.claude/projects/-Users-aaditya/memory/decisions.md`.
+
+---
+
+## Architecture
+
+```
+┌────────────────────────────────────────────────────────────┐
+│ Docker compose                                             │
+│                                                            │
+│  ┌─────────────────────────────────────────┐               │
+│  │ armagetron container                    │               │
+│  │                                         │               │
+│  │   armagetronad-dedicated                │               │
+│  │      │                                  │               │
+│  │      ├── ladderlog → stdin              │               │
+│  │      │                                  │               │
+│  │      └── SPAWN_SCRIPT → rpg_wrapper.sh  │               │
+│  │             │                           │               │
+│  │             └── node dist/index.js      │  ← our code   │
+│  │                  ▲ stdin: events        │               │
+│  │                  ▼ stdout: commands     │               │
+│  │                                         │               │
+│  └─────────────────┬───────────────────────┘               │
+│                    │ DATABASE_URL=postgres://nq:nq@…       │
+│  ┌─────────────────▼───────────────────────┐               │
+│  │ postgres container                      │               │
+│  └─────────────────────────────────────────┘               │
+└────────────────────────────────────────────────────────────┘
+   UDP 4534 ← clients
+   ./logs   ← Winston file output (host-mounted)
+```
+
+**Two hard rules baked into the design**
+
+1. **Stdout discipline.** Armagetron treats every line our process writes on stdout as a console command. Logging goes to stderr exclusively. The `npm run lint:stdout` script grep-fails the build if any source file outside `src/armagetron/commands.ts` or `src/log.ts` writes to stdout.
+2. **Env propagation.** `codefossa`'s `/start.sh` switches user (root → tronuser) and strips the env. Without intervention, `DATABASE_URL` is missing in our spawned process. `docker/entrypoint.sh` writes the env to `/app/server/server/scripts/.nq_env` before handoff, and `docker/rpg_wrapper.sh` sources it before exec'ing Node.
+
+---
+
+## Project layout
+
+```
+neonquest/hq/
+├── docker-compose.yml          # armagetron + postgres services
+├── Dockerfile                  # node:lts-alpine build → codefossa runtime
+├── package.json                # Node 22+, ESM
+├── tsconfig.json               # strict, NodeNext
+├── vitest.config.ts
+├── prisma/
+│   ├── schema.prisma           # Player, InventoryItem, XpLedger, Session
+│   └── migrations/
+│       └── 20260521030504_init/migration.sql
+├── arma-cfg/
+│   ├── settings_custom.cfg     # ladderlog enablement, INTERCEPT_UNKNOWN_COMMANDS
+│   ├── server_info.cfg
+│   ├── script.cfg              # SPAWN_SCRIPT rpg_wrapper.sh
+│   ├── everytime.cfg           # re-INCLUDE freestyle.sty each round
+│   └── styles/freestyle.sty    # base physics (rubber 50, finite walls)
+├── docker/
+│   ├── entrypoint.sh           # prisma migrate deploy → write .nq_env → exec /start.sh
+│   └── rpg_wrapper.sh          # source .nq_env → exec node
+├── scripts/
+│   └── check-stdout.mjs        # CI guard: no console.log outside allowlist
+├── src/
+│   ├── index.ts                # event loop, dispatch, shutdown
+│   ├── config.ts               # tuning constants
+│   ├── log.ts                  # winston, stderr + file
+│   ├── armagetron/
+│   │   ├── types.ts            # Event + Command discriminated unions
+│   │   ├── ladderlog.ts        # line → Event parser
+│   │   ├── commands.ts         # Command → stdout serializer + helpers
+│   │   └── colors.ts           # 0xRRGGBB palette helpers
+│   ├── chat/
+│   │   ├── router.ts           # /command dispatcher (also logs every cmd)
+│   │   └── handlers/           # help, stats, spells, inv, drink, craft, top, party, partychat, cast
+│   ├── game/
+│   │   ├── session.ts          # active set, onGrid set, position tracking
+│   │   ├── leveling.ts         # XP awards, sqrt curve, level-ups
+│   │   ├── spells.ts           # fireball, turbo, heal
+│   │   ├── inventory.ts        # drop rolls
+│   │   ├── crafting.ts         # recipe matcher
+│   │   ├── party.ts            # in-memory parties
+│   │   ├── mana.ts             # regen tick (setInterval)
+│   │   └── level-math.ts       # pure xpForLevel / levelForXp
+│   └── db/
+│       ├── client.ts           # PrismaClient singleton (event-emit logging)
+│       └── repo.ts             # domain repository
+├── tests/                      # vitest: 25 tests
+├── logs/                       # winston file output (gitignored)
+└── STATUS.md                   # this file
+```
+
+---
+
+## What's working (MVP vertical slice)
+
+| Feature | State | Notes |
+|---|---|---|
+| Persistent characters | ✅ | Keyed on `username@authority` (or bare nickname if unauth'd) |
+| XP from kills | ✅ | `floor(sqrt(xp/5))` curve, uncapped; 2s anti-farm cooldown |
+| Mana regen | ✅ | `+2` every 5s up to `manaMax = 100 + level × 10` |
+| `/stats` | ✅ | Level, XP, mana |
+| `/help` | ✅ | Color-coded command list |
+| `/spells` | ✅ | Filtered to only show unlocked spells |
+| `/fireball` | ✅* | Spawns moving death zone away from caster (see Known Issues) |
+| `/turbo` | ✅ | `CYCLE_SPEED 50` until round end |
+| `/heal` | ✅ | `CYCLE_RUBBER 20` |
+| `/inv` | ✅ | Lists held potions |
+| `/drink red`, `/drink brown` | ✅ | Restore mana / gain level |
+| `/craft red red` | ✅ | Atomic Prisma transaction → 1 brown potion |
+| `/top` | ✅ | Leaderboard top 10 by XP |
+| `/party invite|accept|leave` | ✅ | In-memory parties, 30s invite expiry |
+| `/p <msg>` | ✅ | Party-only chat (broadcast with `[party]` tag) |
+| Color-coded UI | ✅ | Brand/info/ok/warn/err/spell/loot/stat palette in `armagetron/colors.ts` |
+| No "Admin:" prefix | ✅ | All output uses `CONSOLE_MESSAGE` |
+| On-grid gating for spells | ✅ | Reject casts from dead/spectator players |
+| Bot kills don't crash | ✅ | XP awards and kill drops gate on `active.has(name)` |
+| Persistence across restarts | ✅ | Postgres volume; Prisma migrations idempotent |
+
+---
+
+## Deferred (referenced from `nq-shadow/DESIGN.md`)
+
+Each is an incremental milestone off the MVP. None block each other.
+
+1. **Wands** + charges (one file in `game/`, two extra columns on `InventoryItem`)
+2. **Status effects** — poisoned, confused, disabled, etc. — with periodic tick scheduler
+3. **Cycle-type roles** (`.ct` files) — Scout/Tank/Striker/Sentinel, switchable via `/role`
+4. **Shop + economy** — money on kills, `/shop`, `/buy`
+5. **Access policy tiers** (`.ap`) for hard level gates
+6. **Rings** with passive effects + durability
+7. **Web admin / leaderboard API** — separate Node app, same Postgres
+8. **Guilds** — replace in-memory parties with persistent groups
+9. **Own authentication authority** — currently relying on `forums3.armagetronad.net`
+
+---
+
+## Recent work / changelog
+
+Newest first. Each entry summarizes a session.
+
+- **Phase 2 CP1: roadmap pivot — spells as spectacle**
+  - `neonquest_roadmap.md` rewritten end-to-end. Movement-first retired. Scaling matrix authoritative (`castTime(L) = 5000 × e^(-0.00621L)`, `manaMax(L) = 1000 + L²`, `xpForLevel(L) = 4 × L²`, target L1000 in ~600h). Cast/counter pillar added. Status v2 spec, 17 spell categories, 5 status categories. Marketplace explicitly scoped as a separate post-Phase-3 workstream with compliance gates.
+- **INVALID_COMMAND parser fix**
+  - Engine emits `INVALID_COMMAND <cmd> <name> <ip> <level> [args]` — args appended after access level, not embedded in cmd. Old regex anchored `\d+$` and dropped every argument-bearing command (/drink X, /craft …, /party invite, /p …) as UNKNOWN. Fixed regex + replaced the misdocumented test with one that mirrors the live probe format.
+- **Phase 1 CP1–CP6 (Phase 1 foundation)** — six checkpoints in one sprint
+  - CP1 unified tick loop (`src/runtime/tick.ts`), mana migrated off its own setInterval
+  - CP2 command queue with priorities (`src/armagetron/queue.ts`), critical bypass, MAX_PER_TICK cap
+  - CP3 component spell system (`src/game/spells/` with `effects/`, `defs/`, `cast.ts`, `registry.ts`) + targeting (`src/game/targeting/`). The 3 existing spells now run as declarative defs.
+  - CP4 status engine v1 (`src/game/status/`) with 3 statuses (poison, overclock, frost). Speculative per-player physics commands (`CYCLE_SPEED_PLAYER` etc).
+  - CP5 rebalance unwind: dropped spell level gates; brown potion → overclock status (no more level inflation).
+  - CP6 CombatLog Prisma model + migration; cast.ts writes a row per cast attempt with caster, target, position, latency, result.
+- **Phase 0: engine surface audit complete** — `docs/engine-surface.md`. `PLAYER_GRIDPOS` (637 events / 4 min), `PLAYER_AI_ENTERED` for bot tracking, `DEATH_DEATHZONE` for zone-attributed kills, `ZONE_SPAWNED`/`ZONE_GRIDPOS` for zone tracking — all confirmed flowing. No commands rejected by current build.
+- **Fireball caster-safety, /spells filter, FK fix, position diagnostic**
+  - Fireball now spawns with outward velocity 45 > `CYCLE_SPEED` 30 + steep `-1.0` shrink so caster physically can't catch it
+  - `/spells` only lists spells the player can cast
+  - `rollKillDrop` gated on `active.has(predator)` (was crashing with FK violation on bot kills)
+  - First `PLAYER_GRIDPOS` per player logs once as diagnostic — confirms whether the ladderlog flag is honored
+- **Grid presence + freestyle tuning**
+  - `freestyle.sty`: `CYCLE_RUBBER 50`, `WALLS_LENGTH 400` (finite)
+  - New events parsed: `PLAYER_ENTERED_SPECTATOR`, `PLAYER_GRIDPOS`
+  - `session.ts` owns `active`, `onGrid`, and `positions`
+  - Spells require `onGrid.has(name)` — blocks dead and spectator players
+- **Colors + no Admin prefix**
+  - New `src/armagetron/colors.ts` with `0xRRGGBB` palette helpers
+  - `say()` and `sayTo()` route through `CONSOLE_MESSAGE` instead of `SAY`
+  - Per-player messages use bracketed `[name]` prefix since vanilla `PLAYER_MESSAGE` was dropping silently on 0.2.9_alpha
+  - Diagnostic `chat-cmd` log line added to router for every dispatch
+- **Winston + host-mounted log file**
+  - `logs/neonquest.log` (10MB × 5 rotation), bind-mounted to host
+  - Console transport forced to all-stderr via `stderrLevels`
+- **Env var propagation fix**
+  - `entrypoint.sh` writes `.nq_env`; `rpg_wrapper.sh` sources it
+  - Without this, `DATABASE_URL` was lost across codefossa's user switch and every Prisma call exploded
+  - Also reconfigured Prisma logging to event-emission so errors no longer flood stdout as fake commands
+- **Build hygiene**
+  - Migrated build stage to `node:lts-alpine`; runtime Node bumped to 22.11.0
+  - Added `PRISMA_CLI_BINARY_TARGETS=rhel-openssl-3.0.x` so the schema engine works in the Fedora runtime
+  - Moved `prisma` to dependencies so `npm prune --omit=dev` doesn't yank the CLI used at boot
+  - `--platform=linux/amd64` moved from `FROM` lines into compose (`platform: linux/amd64`, `build.platforms`)
+- **Initial scaffold**
+  - Plan, repo layout, Prisma schema, ladderlog parser, command emitter, game core, chat handlers, 24 unit tests, initial migration
+
+---
+
+## Known issues / open questions
+
+- **Per-player physics commands speculative.** `CYCLE_SPEED <player> <value>` etc. are typed and emitted by the status engine + the new modify-physics effects, but no probe has confirmed Armagetron accepts the per-player form. First time `/turbo` or any per-player status fires in-game, `docker compose logs armagetron | grep -i "command .* unknown"` will reveal whether the syntax is honored. If rejected: switch to zone-mediated effect application (we have all the pieces — `PLAYER_GRIDPOS` + ephemeral target zones).
+- **Bot inclusion in `onGrid`.** Bots emit `PLAYER_AI_ENTERED` (verified in the probe) but our session.ts only listens to `PLAYER_ENTERED_GRID`. Easy follow-up: wire `PLAYER_AI_ENTERED` into the same handler so bots become valid targets for /fireball etc. Tracked as a sub-task of Phase 2 CP4.
+- **Per-player private whispers.** Vanilla `PLAYER_MESSAGE` empirically silently drops in 0.2.9_alpha. Current workaround broadcasts with `[name]` prefix. Could revisit with `SEND_MESSAGE` once we identify the right command syntax.
+
+---
+
+## How to run
+
+```bash
+# First time (or after any source / schema change):
+docker compose up -d --build
+
+# Tail logs:
+tail -f logs/neonquest.log                 # our script
+docker compose logs -f armagetron          # engine output
+docker compose logs -f postgres            # db output
+
+# Peek at DB state:
+docker compose exec postgres psql -U nq -d nq -c 'SELECT * FROM "Player";'
+docker compose exec postgres psql -U nq -d nq -c 'SELECT * FROM "XpLedger" ORDER BY at DESC LIMIT 10;'
+
+# Connect: Armagetron client → Network Game → Custom Connect → localhost:4534
+# For real auth, log in via "Player Setup" → "Login Name" against forums3.armagetronad.net.
+
+# Shutdown:
+docker compose down            # keeps player data
+docker compose down -v         # wipes postgres volume (fresh start)
+```
+
+Local development outside Docker:
+
+```bash
+npm install
+npm run typecheck
+npm run test
+npm run lint:stdout      # checks stdout discipline
+npm run build            # tsc → dist/
+```
+
+---
+
+## References
+
+- **Design philosophy + roadmap**: [`neonquest_roadmap.md`](./neonquest_roadmap.md) — the canonical vision doc post-pivot. Read this for the spells-as-spectacle / movement-as-resolution rationale and the full scaling matrix.
+- **Engine surface**: [`docs/engine-surface.md`](./docs/engine-surface.md) — Phase 0 audit. What Armagetron 0.2.9_alpha actually accepts and emits. Update with empirical findings as we probe new commands.
+- Plan file: `/Users/aaditya/.claude/plans/fancy-soaring-fiddle.md`
+- Prior (retired) implementation: `/Users/aaditya/Desktop/Work/nq-shadow/` — Lua + flat-file, mechanically complete design spec in `DESIGN.md`. Source of inspiration but **not authoritative** post-pivot. The current roadmap supersedes it.
+- Armagetron wiki: <https://wiki.armagetronad.org/>

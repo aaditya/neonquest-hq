@@ -1,0 +1,120 @@
+// NeonQuest HQ — Prisma schema.
+// Ported and trimmed from nq-shadow/data/schema.sql.
+// MVP-only tables: Player, InventoryItem, XpLedger, Session.
+// Money/Wand/Ring/Shop tables come back in later milestones.
+
+generator client {
+  provider      = "prisma-client-js"
+  // The final container runs on codefossa/armagetronad (amd64 Fedora /
+  // rhel-openssl-3.0.x). The build stage's "native" engine differs (Debian
+  // bullseye on the host arch), so we explicitly add the runtime target.
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ItemKind {
+  POTION_RED
+  POTION_BROWN
+}
+
+enum XpReason {
+  KILL
+  ROUND_END
+  SUICIDE
+  TEAMKILL
+  POTION_BROWN
+}
+
+enum CastResult {
+  OK
+  REJECTED
+  NO_TARGET
+  ERROR
+}
+
+model Player {
+  // Stable global ID from Armagetron auth (e.g. "alice@forums.armagetronad.net").
+  authName  String  @id
+
+  xp        Int     @default(0)
+  level     Int     @default(0)
+
+  mana      Int     @default(100)
+  manaMax   Int     @default(100)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  inventory InventoryItem[]
+  xpLedger  XpLedger[]
+  sessions  Session[]
+
+  @@index([xp(sort: Desc)])
+}
+
+model InventoryItem {
+  id          Int      @id @default(autoincrement())
+  player      Player   @relation(fields: [playerAuth], references: [authName], onDelete: Cascade)
+  playerAuth  String
+  kind        ItemKind
+  qty         Int      @default(0)
+
+  @@unique([playerAuth, kind])
+  @@index([playerAuth])
+}
+
+model XpLedger {
+  id          BigInt   @id @default(autoincrement())
+  player      Player   @relation(fields: [playerAuth], references: [authName], onDelete: Cascade)
+  playerAuth  String
+  delta       Int
+  reason      XpReason
+  oldXp       Int
+  newXp       Int
+  oldLevel    Int
+  newLevel    Int
+  at          DateTime @default(now())
+
+  @@index([playerAuth])
+  @@index([at])
+}
+
+model Session {
+  id          BigInt    @id @default(autoincrement())
+  player      Player    @relation(fields: [playerAuth], references: [authName], onDelete: Cascade)
+  playerAuth  String
+  ipAddress   String?
+  joinedAt    DateTime  @default(now())
+  leftAt      DateTime?
+  kills       Int       @default(0)
+  deaths      Int       @default(0)
+
+  @@index([playerAuth])
+}
+
+// Append-only audit of every cast attempt. No foreign-key to Player because
+// bots can cast (eventually) and have no Player row. Drives Phase 4's
+// movement-first invariant checks and balance analytics.
+model CombatLog {
+  id          BigInt     @id @default(autoincrement())
+  at          DateTime   @default(now())
+  caster      String
+  spellId     String
+  targetName  String?
+  targetX     Float?
+  targetY     Float?
+  result      CastResult
+  /// Reason text when result != OK (e.g. cooldown / mana / on-grid message).
+  reason      String?
+  /// Time from cast() entry to all effects completing (or to rejection).
+  latencyMs   Int?
+
+  @@index([at])
+  @@index([caster])
+  @@index([spellId])
+  @@index([result])
+}

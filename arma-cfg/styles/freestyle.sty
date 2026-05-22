@@ -1,0 +1,20 @@
+# Freestyle base physics for NeonQuest.
+# All players share the same physics; progression is via spells/items/mana.
+# Re-INCLUDEd every round by everytime.cfg to reset any spell-driven overrides
+# (CYCLE_SPEED bumps from /turbo, CYCLE_RUBBER from /heal, etc).
+
+CYCLE_SPEED 30
+CYCLE_ACCEL 10
+CYCLE_RUBBER 50
+CYCLE_BRAKE 30
+CYCLE_DELAY 0.1
+CYCLE_WALL_NEAR 6
+# Finite walls — players' trails decay after WALLS_LENGTH units of length so
+# the arena stays playable in long rounds.
+WALLS_LENGTH 400
+WALLS_STAY_UP_DELAY 2
+GAME_TYPE 0
+SCORE_KILL 3
+SCORE_DIE -1
+SCORE_WIN 5
+SCORE_SUICIDE -2

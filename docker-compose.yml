@@ -1,0 +1,57 @@
+services:
+  armagetron:
+    # codefossa/armagetronad is amd64-only. Pinning here (rather than in the
+    # Dockerfile FROM line) keeps the image build portable and lints clean.
+    # On Apple Silicon, Docker Desktop emulates via Rosetta/QEMU.
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: Dockerfile
+      platforms:
+        - linux/amd64
+    container_name: neonquest-armagetron
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://nq:nq@postgres:5432/nq?schema=public
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_DIR: /app/nq/logs
+      # Phase 0 probe toggle. Set NQ_PROBE=1 on the host to flip the engine
+      # into LADDERLOG_WRITE_ALL and have our script dump every raw line to
+      # logs/ladderlog-raw.log for analysis.
+      NQ_PROBE: ${NQ_PROBE:-0}
+      UID: 1000
+      GID: 1000
+    ports:
+      - "4534:4534/udp"
+    volumes:
+      # Winston writes structured logs here. Bind-mount lets you (and Claude)
+      # tail neonquest.log from the host without docker cp gymnastics.
+      - ./logs:/app/nq/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: neonquest-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: nq
+      POSTGRES_PASSWORD: nq
+      POSTGRES_DB: nq
+    volumes:
+      - neonquest-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nq -d nq"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  neonquest-pgdata:
+    driver: local
