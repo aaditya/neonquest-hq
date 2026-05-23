@@ -26,12 +26,14 @@ export interface CastContext {
   caster: string;
   casterLevel: number;
   target: ResolvedTarget;
-  spell: SpellDef;
-  /**
-   * Active-cast id for the spell currently resolving. Counter effects use
-   * this to skip self-matching and to look up the active-casts table.
-   */
-  activeCastId: string;
+  /** Present for spell casts; absent when an item or one-off effect runs the
+   *  pipeline. Effects that read this (counter, anything category-aware
+   *  about the casting spell) must guard accordingly. */
+  spell?: SpellDef;
+  /** Active-cast id for the spell currently resolving. Counter effects use
+   *  this to skip self-matching and to look up the active-casts table.
+   *  Absent for item uses. */
+  activeCastId?: string;
 }
 
 export type EffectFn = (ctx: CastContext) => Promise<void> | void;

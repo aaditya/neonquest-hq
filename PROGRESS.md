@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP4. 121 unit tests passing. Ready to begin CP5 (item system + provenance).
+**Where we are right now**: Phase 2 complete through CP5. 138 unit tests passing. Ready to begin CP6 (position-based loot anchors).
 
 ---
 
@@ -43,6 +43,60 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP5 — Item system + provenance (landed)
+
+Items are now first-class entities with their own ownership history, baking marketplace prerequisites in from day one. `InventoryItem` (qty-per-(player, kind)) is gone; in its place: `Item` rows and an append-only, HMAC-signed `ItemTransfer` log.
+
+Schema:
+
+- `Item` — cuid `id`, `defId` (plain text, references the in-process registry — no FK so adding a def doesn't require a migration), `ownerAuth?` (null for unowned / destroyed), `charges?`, `quality` (1–5), `createdAt`.
+- `ItemTransfer` — BigSerial id, `itemId`, `fromAuth?`, `toAuth?`, `reason` (`CRAFT`/`DROP`/`PICKUP`/`CONSUME`/`TRADE`/`DESTROY`), `at`, `signature`. ON DELETE CASCADE from `Item`.
+- `ItemKind` Postgres enum dropped — the in-process `ItemKind` union (consumable / wand / ring / weapon / trinket) replaces it.
+
+HMAC signing (`src/db/signing.ts`):
+
+- HMAC-SHA256 over `${itemId}|${fromAuth ?? ""}|${toAuth ?? ""}|${reason}|${at.toISOString()}`, keyed on `ITEM_HMAC_SECRET` env var.
+- Dev-default secret with a startup warning if the env var is unset.
+- `verifyTransfer()` uses `timingSafeEqual`; rejects on any field tamper, signature-length mismatch, or bogus hex.
+
+Repo (`src/db/repo.ts` additions):
+
+- `createItem({ defId, ownerAuth, charges?, quality? })` → creates Item + initial CRAFT transfer in one Prisma transaction.
+- `transferItem({ itemId, fromAuth, toAuth, reason })` → updates `Item.ownerAuth`, writes signed transfer. Guarded on `fromAuth === currentOwner` so concurrent grabs can't double-spend.
+- `destroyItem({ itemId, fromAuth, reason })` → soft-destroy: sets `ownerAuth = null` + writes signed transfer. Item row stays so transfer history persists. `getOwnedItems` filters by `ownerAuth = name`.
+- `findOwnedByDef(authName, defId)` → oldest-first lookup for "/drink red"-style flows.
+
+ItemDef registry (`src/game/items/`):
+
+- `types.ts` — `ItemDef` mirrors `SpellDef`: `id`, `kind`, `name`, `display?`, `defaultCharges?`, `effects: EffectFn[]`.
+- `registry.ts` — static list of defs + lookup helpers.
+- `defs/potion-red.ts` (consumable, `restoreMana(50)`).
+- `defs/potion-brown.ts` (consumable, `applyStatus("overclock", { toCaster: true })`).
+
+Reusing spell effects from items:
+
+- `CastContext.spell` is now optional. Items build a context with `caster`, `casterLevel`, and a self-`target`, leaving `spell` undefined.
+- `counter` effect guards against missing `spell` (it's spell-only); every other primitive is spell-agnostic and works against items unchanged.
+- New `restoreMana(value)` effect (`src/game/spells/effects/restore-mana.ts`) raises target mana to min(current + value, manaMax). Items + a future mana-restore spell share it.
+
+useItem (`src/game/items/use.ts`):
+
+- Loads + verifies the Item, checks ownership, looks up the def, builds the CastContext, runs `def.effects` in order, then consumes — destroy with CONSUME for consumables, decrement charges otherwise.
+- Errors per-effect caught so a half-running item still completes consumption.
+
+Handler rewrites:
+
+- `drink.ts` — token → defId → `findOwnedByDef` → `useItem`. No more `ItemKind` enum.
+- `craft.ts` — recipe matcher works on defIds; canonical key is sorted defIds joined by `+`. Whole craft (reserve N inputs by id, destroy each with signed transfer, create output with signed transfer) is one Prisma transaction.
+- `inv.ts` — groups owned items by defId, falls back to defId text for orphaned types.
+- `inventory.ts` (kill drop) — `createItem({ defId: "potion-red", ownerAuth: predator })`.
+
+Tests:
+
+- `tests/signing.test.ts` (10 tests) — determinism, tamper detection on every field, signature-length checks, null vs empty-string discrimination.
+- `tests/items.test.ts` (7 tests) — registry shape, useItem ownership/def/effect/consume flow with mocked prisma.
+- `tests/crafting.test.ts` updated to defId-based recipes.
 
 #### CP4 — Status engine v2 (landed)
 
@@ -129,9 +183,8 @@ Files added / modified:
 | **CP2** | ✅ Done | Scaling matrix as pure functions (`src/game/scaling/index.ts` + `constants.ts`). 15 new tests pin reference values at L1/L100/L500/L1000. Constants are now the single source of truth for every level-dependent number. |
 | **CP3** | ✅ Done | Cast/counter pipeline rewrite — two-phase machine (validate → cast window → resolve). `src/game/spells/active-casts.ts` tracks in-flight casts; `effects/counter.ts` intercepts by category with proportional mana cost (0.7× incoming). `ward-of-still-air` seed counter spell. Status gates wired (silenced rejects, weakened raises mana cost, confused re-rolls target at resolve). Existing 3 spells now use `castTime(level)` from scaling. CombatLog enum gains `INTERRUPTED` and `REFLECTED`. 14 new tests. |
 | **CP4** | ✅ Done | Status engine v2 — `StatusDef` gains `category` (one of 5), `dispellable`, `stacking` (`stack`/`refresh`/`ignore`), `gates` (cantCast / cantUseItems / randomTargeting / castTimeMult / manaCostMult). Canonical 12-status catalog: poison, mana-burn, bleed, silenced, rooted, slowed, confused, overclock, warded, phased, doom, marked. Per-player immunity store. cast.ts validation now reads gates from active defs (no hardcoded ids). Counter primitives: `cleanse`/`dispel`/`purify`/`removeStatus`/`applyImmunity`. `/status` chat command. Status ticker is now actually registered at boot (was a pre-existing bug). 22 new tests. |
-| CP5 | ⬜ Next | Item system + provenance — Prisma `Item` + `ItemTransfer` (signed transfer log baked in from day one for the eventual marketplace). Items reuse spell effect primitives. |
-| CP5 | ⬜ Queued | Item system + provenance — Prisma `Item` + `ItemTransfer` (signed transfer log baked in from day one for the eventual marketplace). Items reuse spell effect primitives. |
-| CP6 | ⬜ Queued | Position-based loot — loot anchors per map, proximity drops on `PLAYER_GRIDPOS`, quality scales with player level + anchor tier. |
+| **CP5** | ✅ Done | Item system + provenance — replaces `InventoryItem` with `Item` (cuid, defId, ownerAuth, charges, quality) + signed `ItemTransfer` log. HMAC-SHA256 over `(itemId, fromAuth, toAuth, reason, at)` keyed on `ITEM_HMAC_SECRET`. ItemDef registry mirrors SpellDef; items reuse spell effect primitives via an optional-`spell` CastContext. New `restoreMana` effect. `useItem` runs effects then writes a CONSUME transfer. `drink`/`craft`/`inv`/kill-drop all migrated. 17 new tests. |
+| CP6 | ⬜ Next | Position-based loot — loot anchors per map, proximity drops on `PLAYER_GRIDPOS`, quality scales with player level + anchor tier. |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -147,9 +200,9 @@ Files added / modified:
 
 ### Infrastructure
 
-- 5 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`
+- 6 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
-- 121 unit tests across 12 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation, visual language consistency, cast/counter pipeline + active-casts, **status v2 catalog + stacking + immunity + counter primitives**
+- 138 unit tests across 14 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, **HMAC transfer signing + useItem flow**
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -157,7 +210,7 @@ Files added / modified:
 
 ## Pending — Phase 2 detail
 
-### CP5 — Item system + provenance (next)
+### CP6 — Position-based loot (next)
 
 - Prisma models: `Item`, `ItemTransfer` (with HMAC signature on each transfer)
 - `ItemDef` registry mirroring spell defs; items reuse spell effect primitives

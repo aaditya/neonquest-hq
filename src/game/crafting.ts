@@ -1,30 +1,38 @@
-// MVP: one recipe — 2 red potions -> 1 brown potion.
-// Realized as a single Prisma transaction (the canonical example of why we
-// chose SQL over Mongo).
+// MVP recipe matcher — operates on ItemDef ids.
+//
+// A recipe lists input defIds (one consumed item per slot) and an output
+// defId. On execution: find one owned item per input slot, destroy each
+// with a CRAFT transfer, then create the output Item. Whole flow lives in
+// one Prisma transaction so a partial craft never leaves a player short.
 
-import type { ItemKind } from "@prisma/client";
 import { prisma } from "../db/client.js";
-import { removeItem } from "../db/repo.js";
+import { signTransfer } from "../db/signing.js";
 import { sayTo } from "../armagetron/commands.js";
+import { ok as okC, err } from "../armagetron/colors.js";
 
 interface Recipe {
-  inputs: { kind: ItemKind; qty: number }[];
-  output: { kind: ItemKind; qty: number };
+  inputs: string[];          // defIds (one item per slot)
+  output: string;            // defId
   describe: string;
 }
 
 export const RECIPES: Record<string, Recipe> = {
-  // Key is normalized ingredient list (sorted, joined by "+")
-  "POTION_RED+POTION_RED": {
-    inputs: [{ kind: "POTION_RED", qty: 2 }],
-    output: { kind: "POTION_BROWN", qty: 1 },
+  // Key is normalized ingredient list (sorted, joined by "+").
+  "potion-red+potion-red": {
+    inputs: ["potion-red", "potion-red"],
+    output: "potion-brown",
     describe: "2 red potions -> 1 brown potion",
   },
 };
 
+const TOKEN_TO_DEF: Record<string, string> = {
+  red: "potion-red",
+  brown: "potion-brown",
+};
+
 export function normalizeIngredients(tokens: string[]): string {
   return tokens
-    .map((t) => `POTION_${t.toUpperCase()}`)
+    .map((t) => TOKEN_TO_DEF[t.toLowerCase()] ?? t.toLowerCase())
     .sort()
     .join("+");
 }
@@ -37,26 +45,70 @@ export async function craft(name: string, ingredientTokens: string[]): Promise<v
   const key = normalizeIngredients(ingredientTokens);
   const recipe = RECIPES[key];
   if (!recipe) {
-    sayTo(name, `No recipe matches: ${ingredientTokens.join(" + ")}`);
+    sayTo(name, err(`No recipe matches: ${ingredientTokens.join(" + ")}`));
     return;
   }
 
-  const ok = await prisma.$transaction(async (tx) => {
-    for (const input of recipe.inputs) {
-      const taken = await removeItem(tx, name, input.kind, input.qty);
-      if (!taken) return false;
+  const success = await prisma.$transaction(async (tx) => {
+    // Reserve one item per input slot. Same defId can appear multiple
+    // times → we must avoid double-counting one item across two slots.
+    const reservedIds = new Set<string>();
+    for (const defId of recipe.inputs) {
+      const item = await tx.item.findFirst({
+        where: {
+          ownerAuth: name,
+          defId,
+          id: { notIn: [...reservedIds] },
+        },
+        orderBy: { createdAt: "asc" },
+      });
+      if (!item) return false;
+      reservedIds.add(item.id);
     }
-    await tx.inventoryItem.upsert({
-      where: { playerAuth_kind: { playerAuth: name, kind: recipe.output.kind } },
-      create: { playerAuth: name, kind: recipe.output.kind, qty: recipe.output.qty },
-      update: { qty: { increment: recipe.output.qty } },
+
+    // Destroy each reserved item (signed transfer).
+    const now = new Date();
+    for (const itemId of reservedIds) {
+      await tx.item.update({
+        where: { id: itemId },
+        data: { ownerAuth: null },
+      });
+      await tx.itemTransfer.create({
+        data: {
+          itemId,
+          fromAuth: name,
+          toAuth: null,
+          reason: "CRAFT",
+          at: now,
+          signature: signTransfer({
+            itemId, fromAuth: name, toAuth: null, reason: "CRAFT", at: now,
+          }),
+        },
+      });
+    }
+
+    // Create the output item.
+    const out = await tx.item.create({
+      data: { defId: recipe.output, ownerAuth: name },
+    });
+    await tx.itemTransfer.create({
+      data: {
+        itemId: out.id,
+        fromAuth: null,
+        toAuth: name,
+        reason: "CRAFT",
+        at: out.createdAt,
+        signature: signTransfer({
+          itemId: out.id, fromAuth: null, toAuth: name, reason: "CRAFT", at: out.createdAt,
+        }),
+      },
     });
     return true;
   });
 
-  if (!ok) {
-    sayTo(name, `Not enough ingredients for: ${recipe.describe}`);
+  if (!success) {
+    sayTo(name, err(`Not enough ingredients for: ${recipe.describe}`));
     return;
   }
-  sayTo(name, `Crafted: ${recipe.describe}`);
+  sayTo(name, okC(`Crafted: ${recipe.describe}`));
 }

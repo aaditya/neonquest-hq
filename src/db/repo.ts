@@ -1,16 +1,15 @@
 // Thin domain repository over Prisma. Keeps `prisma` calls out of game/*
 // modules so the schema can evolve without rippling.
 
-import type { CastResult, ItemKind, Player, Prisma, XpReason } from "@prisma/client";
+import type { CastResult, Item, Player, XpReason } from "@prisma/client";
 import { prisma } from "./client.js";
 import { MANA } from "../config.js";
 import { levelForXp } from "../game/level-math.js";
+import { signTransfer } from "./signing.js";
 
-export type PlayerWithInventory = Player & {
-  inventory: { kind: ItemKind; qty: number }[];
-};
+export type PlayerWithItems = Player & { items: Item[] };
 
-export async function getOrCreatePlayer(authName: string): Promise<PlayerWithInventory> {
+export async function getOrCreatePlayer(authName: string): Promise<PlayerWithItems> {
   return prisma.player.upsert({
     where: { authName },
     create: {
@@ -19,14 +18,14 @@ export async function getOrCreatePlayer(authName: string): Promise<PlayerWithInv
       manaMax: MANA.BASE_MAX,
     },
     update: {},
-    include: { inventory: true },
+    include: { items: true },
   });
 }
 
-export async function getPlayer(authName: string): Promise<PlayerWithInventory | null> {
+export async function getPlayer(authName: string): Promise<PlayerWithItems | null> {
   return prisma.player.findUnique({
     where: { authName },
-    include: { inventory: true },
+    include: { items: true },
   });
 }
 
@@ -72,33 +71,139 @@ export async function setMana(authName: string, mana: number): Promise<void> {
   await prisma.player.update({ where: { authName }, data: { mana } });
 }
 
-export async function addItem(authName: string, kind: ItemKind, qty: number): Promise<void> {
-  await prisma.inventoryItem.upsert({
-    where: { playerAuth_kind: { playerAuth: authName, kind } },
-    create: { playerAuth: authName, kind, qty },
-    update: { qty: { increment: qty } },
+// --------------------------------------------------------------------------
+// Item provenance — every ownership change writes a signed ItemTransfer row.
+// --------------------------------------------------------------------------
+
+export type TransferReason = "CRAFT" | "DROP" | "PICKUP" | "CONSUME" | "TRADE" | "DESTROY";
+
+export interface CreateItemOpts {
+  defId: string;
+  ownerAuth: string | null;
+  charges?: number | null;
+  quality?: number;
+}
+
+/**
+ * Create a new Item and log the initial CRAFT transfer.
+ * Wrapped in a Prisma transaction so the item and its first transfer row
+ * either both land or neither does — the provenance chain has no orphan
+ * heads by construction.
+ */
+export async function createItem(opts: CreateItemOpts): Promise<Item> {
+  return prisma.$transaction(async (tx) => {
+    const item = await tx.item.create({
+      data: {
+        defId: opts.defId,
+        ownerAuth: opts.ownerAuth,
+        charges: opts.charges ?? null,
+        quality: opts.quality ?? 1,
+      },
+    });
+    const at = item.createdAt;
+    const sig = signTransfer({
+      itemId: item.id,
+      fromAuth: null,
+      toAuth: opts.ownerAuth,
+      reason: "CRAFT",
+      at,
+    });
+    await tx.itemTransfer.create({
+      data: {
+        itemId: item.id,
+        fromAuth: null,
+        toAuth: opts.ownerAuth,
+        reason: "CRAFT",
+        at,
+        signature: sig,
+      },
+    });
+    return item;
   });
 }
 
 /**
- * Atomically remove `qty` of `kind` from a player's inventory.
- * Returns true if the inventory had enough; false otherwise (and changes nothing).
+ * Move an item between owners and log a signed transfer. The from-owner
+ * check makes this safe to use from a multi-step transactional path: if
+ * the item isn't where the caller thinks it is, the transfer fails and
+ * nothing is written.
+ *
+ * Returns true on success; false if the item doesn't exist or the
+ * fromAuth doesn't match the current owner.
  */
-export async function removeItem(
-  tx: Prisma.TransactionClient,
-  authName: string,
-  kind: ItemKind,
-  qty: number,
-): Promise<boolean> {
-  const item = await tx.inventoryItem.findUnique({
-    where: { playerAuth_kind: { playerAuth: authName, kind } },
+export async function transferItem(args: {
+  itemId: string;
+  fromAuth: string | null;
+  toAuth: string | null;
+  reason: TransferReason;
+}): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    const item = await tx.item.findUnique({ where: { id: args.itemId } });
+    if (!item) return false;
+    if (item.ownerAuth !== args.fromAuth) return false;
+    await tx.item.update({
+      where: { id: args.itemId },
+      data: { ownerAuth: args.toAuth },
+    });
+    const at = new Date();
+    const sig = signTransfer({
+      itemId: args.itemId,
+      fromAuth: args.fromAuth,
+      toAuth: args.toAuth,
+      reason: args.reason,
+      at,
+    });
+    await tx.itemTransfer.create({
+      data: {
+        itemId: args.itemId,
+        fromAuth: args.fromAuth,
+        toAuth: args.toAuth,
+        reason: args.reason,
+        at,
+        signature: sig,
+      },
+    });
+    return true;
   });
-  if (!item || item.qty < qty) return false;
-  await tx.inventoryItem.update({
-    where: { playerAuth_kind: { playerAuth: authName, kind } },
-    data: { qty: { decrement: qty } },
+}
+
+/**
+ * Destroy an item (consumable use, manual destroy). Sets ownerAuth = null
+ * isn't enough — we want the row gone so /inv doesn't show it. The signed
+ * DESTROY transfer survives in ItemTransfer thanks to the ON DELETE
+ * CASCADE… wait, no — cascade *deletes* the transfers when the item
+ * vanishes. To preserve provenance, soft-delete: leave the Item row, set
+ * ownerAuth = null, write DESTROY transfer. Repo helpers filter out
+ * "destroyed" items via getOwnedItems.
+ */
+export async function destroyItem(args: {
+  itemId: string;
+  fromAuth: string | null;
+  reason: TransferReason;
+}): Promise<boolean> {
+  return transferItem({
+    itemId: args.itemId,
+    fromAuth: args.fromAuth,
+    toAuth: null,
+    reason: args.reason,
   });
-  return true;
+}
+
+/** List items currently owned by a player. */
+export async function getOwnedItems(authName: string): Promise<Item[]> {
+  return prisma.item.findMany({
+    where: { ownerAuth: authName },
+    orderBy: { createdAt: "asc" },
+  });
+}
+
+/** Find one owned item matching defId, oldest first. Used by /drink-style
+ *  "consume one of these" flows. */
+export async function findOwnedByDef(authName: string, defId: string): Promise<Item | null> {
+  return prisma.item.findFirst({
+    where: { ownerAuth: authName, defId },
+    orderBy: { createdAt: "asc" },
+  });
 }
 
 export async function topByXp(limit = 10): Promise<{ authName: string; level: number; xp: number }[]> {

@@ -17,7 +17,7 @@ This document is the snapshot — what's built, what's pending, how to run it. U
 | DB | Postgres 16 via Prisma 5 | Single-file schema + migrations folder |
 | Logger | Winston | File transport at `logs/neonquest.log` (host-mounted) + stderr |
 | Orchestration | Docker Compose | `armagetron` + `postgres` services |
-| Tests | Vitest | 25 unit tests covering parser, command emitter, level math, crafting |
+| Tests | Vitest | 138 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry, visual language, cast/counter pipeline, HMAC signing, useItem flow |
 
 **Stack rationale lives in** `/Users/aaditya/.claude/projects/-Users-aaditya/memory/decisions.md`.
 
@@ -69,9 +69,8 @@ neonquest/hq/
 ├── tsconfig.json               # strict, NodeNext
 ├── vitest.config.ts
 ├── prisma/
-│   ├── schema.prisma           # Player, InventoryItem, XpLedger, Session
-│   └── migrations/
-│       └── 20260521030504_init/migration.sql
+│   ├── schema.prisma           # Player, Item, ItemTransfer, XpLedger, Session, CombatLog
+│   └── migrations/             # init → combatlog → seed_admin → admin_lowercase → castresult_counter_values → item_provenance
 ├── arma-cfg/
 │   ├── settings_custom.cfg     # ladderlog enablement, INTERCEPT_UNKNOWN_COMMANDS
 │   ├── server_info.cfg
@@ -163,6 +162,13 @@ Each is an incremental milestone off the MVP. None block each other.
 
 Newest first. Each entry summarizes a session.
 
+- **Phase 2 CP5: item system + provenance**
+  - `InventoryItem` qty-per-(player, kind) replaced by first-class `Item` rows (cuid, defId text, ownerAuth nullable, charges, quality). `ItemKind` Postgres enum dropped — the in-process `ItemKind` union (consumable / wand / ring / weapon / trinket) is the type model now, so adding a def doesn't need a migration.
+  - Append-only signed `ItemTransfer` log. HMAC-SHA256 over `(itemId, fromAuth, toAuth, reason, at)` keyed on `ITEM_HMAC_SECRET` (env var; dev default with a startup warning). `verifyTransfer` uses `timingSafeEqual` and rejects any field tamper. This is the marketplace prerequisite landing on day one — no retrofit required.
+  - `ItemDef` registry mirrors `SpellDef`. Two defs to date: `potion-red` (restoreMana 50) and `potion-brown` (apply overclock). Adding a new item is one file + one import.
+  - `CastContext.spell` is now optional so items reuse the spell effect primitives. The `counter` effect guards against missing `spell`; every other primitive (spawnZone, restoreMana, applyStatus, etc.) is spell-agnostic and works against items unchanged.
+  - New `useItem(actor, itemId)` — runs def effects then consumes (CONSUME transfer for consumables, decrement-or-destroy for charge-bearing items). `drink`/`craft`/`inv`/kill-drop all migrated.
+  - 17 new tests; 138 total.
 - **Phase 2 CP4: status engine v2**
   - `StatusDef` extended with `category` (5 categories), `dispellable`, `stacking` (`stack`/`refresh`/`ignore`), and `gates` (`cantCast`, `cantUseItems`, `randomTargeting`, `castTimeMult`, `manaCostMult`).
   - Canonical 12-status catalog landed: poison, mana-burn, bleed (dot); silenced, rooted (cc); slowed, confused (debuff); overclock, warded, phased (buff); doom, marked (hex). `frost` dropped; CP3 placeholder statuses (`entropy`/`slipstream`/`fracture`/`weakened`) dropped.

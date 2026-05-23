@@ -53,6 +53,10 @@ export interface CounterOpts {
 export const counter =
   (opts: CounterOpts = {}): EffectFn =>
   async (ctx) => {
+    if (!ctx.spell) {
+      log.warn("counter effect run outside a spell context — ignored");
+      return;
+    }
     const cfg = ctx.spell.counters;
     const categories = new Set<string>(opts.categories ?? cfg?.categories ?? []);
     if (categories.size === 0) {

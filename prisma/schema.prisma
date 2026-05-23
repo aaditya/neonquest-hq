@@ -16,11 +16,6 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-enum ItemKind {
-  POTION_RED
-  POTION_BROWN
-}
-
 enum XpReason {
   KILL
   ROUND_END
@@ -53,22 +48,52 @@ model Player {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  inventory InventoryItem[]
+  items     Item[]
   xpLedger  XpLedger[]
   sessions  Session[]
 
   @@index([xp(sort: Desc)])
 }
 
-model InventoryItem {
-  id          Int      @id @default(autoincrement())
-  player      Player   @relation(fields: [playerAuth], references: [authName], onDelete: Cascade)
-  playerAuth  String
-  kind        ItemKind
-  qty         Int      @default(0)
+// CP5: items are first-class entities with provenance. `defId` references
+// the in-process ItemDef registry — no FK because the registry is code, not
+// data. `ownerAuth` is null for items not currently held (dropped, in
+// transit). Every ownership change writes a signed ItemTransfer row.
+model Item {
+  id         String   @id @default(cuid())
+  defId      String
+  ownerAuth  String?
+  /// Null for items without a charge model (e.g. always-on rings).
+  charges    Int?
+  /// 1–5; affects effect intensity. Quality 1 is the baseline.
+  quality    Int      @default(1)
+  createdAt  DateTime @default(now())
 
-  @@unique([playerAuth, kind])
-  @@index([playerAuth])
+  owner      Player?  @relation(fields: [ownerAuth], references: [authName], onDelete: SetNull)
+  transfers  ItemTransfer[]
+
+  @@index([ownerAuth])
+  @@index([defId])
+}
+
+// Append-only ownership log. Signature is HMAC of (itemId, fromAuth,
+// toAuth, reason, at) with ITEM_HMAC_SECRET. Forge-resistant per-row;
+// chain verification is a sweep job (Phase 4+ marketplace prep).
+model ItemTransfer {
+  id         BigInt   @id @default(autoincrement())
+  itemId     String
+  fromAuth   String?
+  toAuth     String?
+  /// "CRAFT" | "DROP" | "PICKUP" | "CONSUME" | "TRADE" | "DESTROY"
+  reason     String
+  at         DateTime @default(now())
+  signature  String
+  item       Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId])
+  @@index([fromAuth])
+  @@index([toAuth])
+  @@index([at])
 }
 
 model XpLedger {

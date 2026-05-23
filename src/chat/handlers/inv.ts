@@ -1,15 +1,26 @@
+// /inv — list items owned by the caller, grouped by def. Unknown def ids
+// (orphaned items from removed defs) get a fallback label so they don't
+// silently disappear.
+
 import { sayTo } from "../../armagetron/commands.js";
 import { info, loot } from "../../armagetron/colors.js";
-import { getOrCreatePlayer } from "../../db/repo.js";
-import { describeKind } from "../../game/inventory.js";
+import { getOwnedItems } from "../../db/repo.js";
+import { getItemDef } from "../../game/items/registry.js";
 
 export async function handleInv(name: string): Promise<void> {
-  const p = await getOrCreatePlayer(name);
-  const owned = p.inventory.filter((i) => i.qty > 0);
-  if (owned.length === 0) {
+  const items = await getOwnedItems(name);
+  if (items.length === 0) {
     sayTo(name, info("Inventory: (empty)"));
     return;
   }
-  const parts = owned.map((i) => loot(`${describeKind(i.kind)} x${i.qty}`));
+  const byDef = new Map<string, number>();
+  for (const i of items) byDef.set(i.defId, (byDef.get(i.defId) ?? 0) + 1);
+
+  const parts: string[] = [];
+  for (const [defId, qty] of byDef) {
+    const def = getItemDef(defId);
+    const label = def?.name ?? defId;
+    parts.push(loot(qty > 1 ? `${label} x${qty}` : label));
+  }
   sayTo(name, `${info("Inventory:")} ${parts.join(", ")}`);
 }
