@@ -34,6 +34,10 @@ enum CastResult {
   REJECTED
   NO_TARGET
   ERROR
+  // CP3 (cast/counter pipeline). INTERRUPTED = countered with negate/absorb;
+  // REFLECTED = countered with reflect (cast resolved at original caster).
+  INTERRUPTED
+  REFLECTED
 }
 
 model Player {

@@ -52,7 +52,10 @@ function* getActiveIds(player: string): IterableIterator<StatusId> {
   if (def) yield "poison";
   // Hard-coded list keeps the state module dependency-free. If statuses grow
   // unwieldy we'll move to a richer state API.
-  for (const id of ["frost", "overclock", "entropy", "slipstream", "fracture"] as StatusId[]) {
+  for (const id of [
+    "frost", "overclock", "entropy", "slipstream", "fracture",
+    "silenced", "confused", "weakened",
+  ] as StatusId[]) {
     if (get(player, id)) yield id;
   }
 }

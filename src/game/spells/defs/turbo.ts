@@ -3,6 +3,7 @@ import type { SpellDef } from "../types.js";
 
 export const turbo: SpellDef = {
   id: "turbo",
+  category: "buff",
   manaCost: 20,
   cooldownSec: 12,
   targeting: "self",

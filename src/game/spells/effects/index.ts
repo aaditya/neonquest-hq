@@ -5,3 +5,4 @@ export { modifySpeed, modifyRubber } from "./modify-physics.js";
 export { announce, notify } from "./messaging.js";
 export { killTarget } from "./kill.js";
 export { applyStatus } from "./apply-status.js";
+export { counter } from "./counter.js";

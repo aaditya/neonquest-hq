@@ -16,7 +16,13 @@ export type StatusId =
   | "overclock"
   | "entropy"
   | "slipstream"
-  | "fracture";
+  | "fracture"
+  // CP3 added gate-only statuses for the cast/counter pipeline. Defs land
+  // in CP4 (Status engine v2); validation already consults `state.get` so
+  // the gate hooks are useful as soon as anything seeds these via apply().
+  | "silenced"
+  | "confused"
+  | "weakened";
 
 export interface ActiveStatus {
   id: StatusId;

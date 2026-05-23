@@ -3,6 +3,7 @@ import type { SpellDef } from "../types.js";
 
 export const heal: SpellDef = {
   id: "heal",
+  category: "healing",
   manaCost: 35,
   cooldownSec: 20,
   targeting: "self",

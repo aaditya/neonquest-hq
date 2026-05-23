@@ -124,9 +124,10 @@ neonquest/hq/
 | `/stats` | ✅ | Level, XP, mana |
 | `/help` | ✅ | Color-coded command list |
 | `/spells` | ✅ | Filtered to only show unlocked spells |
-| `/fireball` | ✅* | Spawns moving death zone away from caster (see Known Issues) |
-| `/turbo` | ✅ | `CYCLE_SPEED 50` until round end |
-| `/heal` | ✅ | `CYCLE_RUBBER 20` |
+| `/fireball` | ✅* | Spawns moving death zone away from caster (see Known Issues). Cast time = `scaling.castTime(level)`. |
+| `/turbo` | ✅ | `CYCLE_SPEED 50` until round end. Cast time = `scaling.castTime(level)`. |
+| `/heal` | ✅ | `CYCLE_RUBBER 20`. Cast time = `scaling.castTime(level)`. |
+| `/ward` | ✅ | Instant counter spell. Negates any in-window attack-projectile/aoe/targeted/zone cast. Pays proportional mana (0.7× incoming). |
 | `/inv` | ✅ | Lists held potions |
 | `/drink red`, `/drink brown` | ✅ | Restore mana / gain level |
 | `/craft red red` | ✅ | Atomic Prisma transaction → 1 brown potion |
@@ -161,6 +162,14 @@ Each is an incremental milestone off the MVP. None block each other.
 
 Newest first. Each entry summarizes a session.
 
+- **Phase 2 CP3: cast/counter pipeline rewrite**
+  - `cast()` is now two-phase. Validation deducts mana, registers an `ActiveCast`, schedules a setTimeout for resolution at `now + castTimeMs`. During the cast window opponents can fire counter-spells. Interrupt window is the first 40% of cast time.
+  - New `src/game/spells/active-casts.ts` indexes in-flight casts. `findInterruptable({categories, nowMs, excludeCaster})` is the core query counters use.
+  - `SpellDef` adds `category` (one of 17), `castTimeMs?` override, `instant?`, `counters?`. Existing 3 spells declare categories; ward (new) seeds the counter pattern.
+  - `effects/counter.ts` scans active casts, marks one countered, refunds mana to `incoming.manaCost × manaCostFraction` (default 0.7). If no intercept, counter eats its own base cost.
+  - Status gates: `silenced` rejects in validation, `weakened` raises effective mana cost 1.5×, `confused` re-rolls random-other targeting at resolve. Status defs land in CP4; the `StatusId` union got those three members so the gate hooks are usable now.
+  - `CastResult` enum + Prisma migration adds `INTERRUPTED` and `REFLECTED`.
+  - 14 new tests in `tests/cast.test.ts`; 99 total passing.
 - **Phase 2 CP1: roadmap pivot — spells as spectacle**
   - `neonquest_roadmap.md` rewritten end-to-end. Movement-first retired. Scaling matrix authoritative (`castTime(L) = 5000 × e^(-0.00621L)`, `manaMax(L) = 1000 + L²`, `xpForLevel(L) = 4 × L²`, target L1000 in ~600h). Cast/counter pillar added. Status v2 spec, 17 spell categories, 5 status categories. Marketplace explicitly scoped as a separate post-Phase-3 workstream with compliance gates.
 - **INVALID_COMMAND parser fix**

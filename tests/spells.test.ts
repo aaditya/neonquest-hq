@@ -3,15 +3,21 @@ import { getSpell, listSpells, SPELLS } from "../src/game/spells/registry.js";
 import { validateCast } from "../src/game/spells/cast.js";
 
 describe("spell registry", () => {
-  it("indexes the three MVP spells by id", () => {
-    expect(Object.keys(SPELLS).sort()).toEqual(["fireball", "heal", "turbo"]);
+  it("indexes the MVP spells + ward by id", () => {
+    expect(Object.keys(SPELLS).sort()).toEqual(["fireball", "heal", "turbo", "ward"]);
   });
 
   it("listSpells returns a stable array", () => {
     const a = listSpells().map((s) => s.id);
     const b = listSpells().map((s) => s.id);
     expect(a).toEqual(b);
-    expect(a).toEqual(expect.arrayContaining(["fireball", "turbo", "heal"]));
+    expect(a).toEqual(expect.arrayContaining(["fireball", "turbo", "heal", "ward"]));
+  });
+
+  it("every spell declares a category", () => {
+    for (const s of listSpells()) {
+      expect(s.category, `${s.id} missing category`).toBeTruthy();
+    }
   });
 
   it("getSpell returns undefined for unknown ids", () => {

@@ -1,0 +1,220 @@
+# NeonQuest HQ — Progress & Next Steps
+
+A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
+
+**Where we are right now**: Phase 2 complete through CP3. 99 unit tests passing. Ready to begin CP4 (status engine v2 — full catalog + categories + gates).
+
+---
+
+## Done
+
+### Phase 0 — Engine surface audit ✅
+
+The binary fork we couldn't move past without empirical data. One probe session resolved it.
+
+- Verified `PLAYER_GRIDPOS` fires (~3 Hz/player) — unlocks every positional spell
+- Verified `PLAYER_AI_ENTERED` + `ONLINE_AI` — bots can be first-class targets
+- Verified `DEATH_DEATHZONE` is a distinct event from `DEATH_FRAG` — zone kills attributable to caster server-side
+- Verified `ZONE_SPAWNED` + `ZONE_GRIDPOS` — we get zone IDs and can correlate our zones to kills
+- No commands the script currently emits are rejected by the engine
+
+Deliverable: [`docs/engine-surface.md`](./docs/engine-surface.md) — running record of what works.
+
+### Phase 1 — Foundation infrastructure ✅
+
+Six checkpoints in one sprint:
+
+| CP | What landed |
+|---|---|
+| CP1 | Unified tick loop (`src/runtime/tick.ts`). Mana migrated off its own `setInterval`. |
+| CP2 | Priority command queue (`src/armagetron/queue.ts`). Critical bypass, gameplay > UI > FX, `MAX_PER_TICK` cap. All `emit()` calls route through it. |
+| CP3 | Component spell system — `src/game/spells/` with `effects/`, `defs/`, `cast.ts`, `registry.ts`; `src/game/targeting/`. Fireball / turbo / heal rewritten as 12-line declarative defs. |
+| CP4 | Status engine v1 (`src/game/status/`) — registry, state, apply/remove, tick. Three statuses (poison, overclock, frost). `applyStatus` spell effect. |
+| CP5 | Rebalance unwind: spell level gates dropped; brown potion repurposed as overclock-status applier (no more level inflation). |
+| CP6 | `CombatLog` Prisma model + migration + per-cast writes (caster, spell, target, position, result, latency). |
+
+### Bug fixes during Phase 1
+
+- **INVALID_COMMAND parser broke for argument-bearing commands.** Engine emits `INVALID_COMMAND <cmd> <name> <ip> <level> [args]` — args appended after access level. Our regex anchored `\d+$` and dropped any command with args as UNKNOWN. `/drink red`, `/craft red red`, `/party invite X`, `/p hello` were all silently failing. Parser fixed; test rewritten to mirror live engine format.
+- **Bot FK violation on kill drops.** `rollKillDrop` fired for bot predators without Player rows. Gated on `active.has(predator)`.
+- **Fireball killing the caster.** Death zone now spawns with outward velocity > `CYCLE_SPEED` so caster physically can't catch it.
+- **Prisma stdout pollution.** `log: ["warn", "error"]` writes to stdout in Prisma 5 — flooded the Armagetron command stream with fake "Command FOO unknown" bursts. Re-routed via event emission to our stderr logger.
+- **Env var lost across user switch.** codefossa's `/start.sh` switches user to `tronuser` and strips env. `DATABASE_URL` invisible to our script. `entrypoint.sh` now writes `.nq_env`; `rpg_wrapper.sh` sources it before exec.
+- **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
+
+### Phase 2 — In progress
+
+#### CP3 — Cast/counter pipeline (landed)
+
+The biggest behavioral change of Phase 2. `cast()` was fire-and-forget; now it's a two-phase machine.
+
+```
+1. /spell invoked
+2. Pure validation — on-grid, level, cooldown, mana, silenced, alreadyCasting
+3. Deduct mana (multiplied by 1.5× if weakened) + set cooldown
+4. Resolve target
+5. Open cast window — castTimeMs override > scaling.castTime(level) > instant
+   ├─ announce "{caster} is casting {spell}..." for opponents
+   └─ register an ActiveCast row (id, caster, spell, target, startedAt, resolveAt, interruptUntil)
+6. setTimeout(resolveAtMs) → resolveActiveCast(id)
+   ├─ If countered-negate / countered-absorb: skip effects, write INTERRUPTED log
+   ├─ If countered-reflect: redirect target to caster, run effects, write REFLECTED log
+   ├─ If confused: re-roll random-other-on-grid targets
+   └─ Else: run effects in order, write OK log
+```
+
+Counter-spells (e.g. `ward`) are `instant: true` — they resolve same-tick, scan active casts in their interrupt window matching the configured categories, and mark exactly one match as countered. Mana cost is proportional: `incoming.manaCost × counters.manaCostFraction` (default 0.7). If no match, the counter pays its own base cost.
+
+Files added / modified:
+
+- `src/game/spells/categories.ts` (new) — `SpellCategory` union (17 categories) + `ALL_CATEGORIES`
+- `src/game/spells/types.ts` — `SpellDef` gains required `category`, optional `castTimeMs`, `instant`, `counters`. New `CounterConfig` + `CounterAction`.
+- `src/game/spells/active-casts.ts` (new) — `ActiveCast` record, `register/get/getActiveForCaster/findInterruptable/markCountered/markResolved/remove/reset`
+- `src/game/spells/cast.ts` — rewritten as the two-phase machine. `validateCast` gains `silenced`, `effectiveManaCost`, `alreadyCasting` gates. `resolveActiveCast(id)` exported for tests + the setTimeout callback.
+- `src/game/spells/effects/counter.ts` (new) — `counter()` effect: finds an interruptable cast by category, marks it, settles proportional mana cost
+- `src/game/spells/defs/ward-of-still-air.ts` (new) — seed counter (id `ward`, category `counter`, intercepts all attack-* categories with `negate`)
+- `src/game/spells/defs/{fireball,turbo,heal}.ts` — declare `category` (attack-aoe / buff / healing). Now use scaled cast times.
+- `src/game/status/types.ts` — `StatusId` union expanded with `silenced`, `confused`, `weakened` (def files come in CP4)
+- `prisma/schema.prisma` — `CastResult` gains `INTERRUPTED` + `REFLECTED`
+- `prisma/migrations/20260523014637_castresult_counter_values/migration.sql` (new)
+- `tests/cast.test.ts` (new, 13 tests) — validateCast status gates, active-casts store, integration: cast registration, double-cast rejection, ward intercept, proportional mana, INTERRUPTED log row
+- `tests/spells.test.ts` — registry assertion updated for ward; new "every spell declares a category" test
+
+
+| CP | Status | What landed |
+|---|---|---|
+| **CP1** | ✅ Done | Roadmap rewrite (`neonquest_roadmap.md`): movement-first retired, spells-as-spectacle pivot, scaling matrix, cast/counter pillar, 17 spell categories, 5 status categories, marketplace scoped as Phase 4+. STATUS.md updated. |
+| **CP2** | ✅ Done | Scaling matrix as pure functions (`src/game/scaling/index.ts` + `constants.ts`). 15 new tests pin reference values at L1/L100/L500/L1000. Constants are now the single source of truth for every level-dependent number. |
+| **CP3** | ✅ Done | Cast/counter pipeline rewrite — two-phase machine (validate → cast window → resolve). `src/game/spells/active-casts.ts` tracks in-flight casts; `effects/counter.ts` intercepts by category with proportional mana cost (0.7× incoming). `ward-of-still-air` seed counter spell. Status gates wired (silenced rejects, weakened raises mana cost, confused re-rolls target at resolve). Existing 3 spells now use `castTime(level)` from scaling. CombatLog enum gains `INTERRUPTED` and `REFLECTED`. 14 new tests. |
+| CP4 | ⬜ Next | Status engine v2 — categories, gates, stacking (default `stack`), `dispellable` flag. 12 high-impact statuses. Counter primitives (cleanse / dispel / purify / removeStatus / applyImmunity). `/status` chat command. |
+| CP5 | ⬜ Queued | Item system + provenance — Prisma `Item` + `ItemTransfer` (signed transfer log baked in from day one for the eventual marketplace). Items reuse spell effect primitives. |
+| CP6 | ⬜ Queued | Position-based loot — loot anchors per map, proximity drops on `PLAYER_GRIDPOS`, quality scales with player level + anchor tier. |
+
+### ChatGPT-driven design refinements (pre-CP3, signed off)
+
+- **Visual language as a P0 design constraint.** `src/game/visual/category-style.ts` — 17-category style table (hue, marker, zone growth, intent). Tests pin uniqueness of markers and validity of hues.
+- **Spell families pattern.** Documented in the roadmap as the path to 2000+ spells: ~50 parametric family templates × ~40 variants each. Variants are 8-line declarative defs.
+- **Reaction → prediction curve.** Cast time decay (`5s @ L1 → 10ms @ L1000`) is intentional: early-game teaches reaction; high-level forces prediction. Documented as a design property.
+- **Counter cost rule.** Counter-spells consume mana proportional to the *incoming* spell (60–80%). Prevents "everything cancels everything"; makes countering a real resource choice.
+- **`echo` counter action added** alongside negate / reflect / absorb / weaken.
+- **Status catalog cut from ~25 to 12.** Final authoritative list: `poison, mana-burn, bleed` (dot), `silenced, rooted` (cc), `slowed, confused` (debuff), `overclock, warded, phased` (buff), `doom, marked` (hex).
+- **Tick rate 100ms → 33ms (30 TPS).** Cast/interrupt windows benefit from sub-100ms granularity. CPU cost trivial at 16-20 player cap.
+- **`Ticker.everyMs` API.** Callers declare cadence in milliseconds; framework converts. Status defs use `tickEveryMs` analogously. New code doesn't need to know `TICK_MS`.
+- **Replay viewer promoted from Phase 5 → Phase 3.** YouTube spectacle marketing depends on it. Driven by `CombatLog` + future `PositionLog`.
+
+### Infrastructure
+
+- 5 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`
+- Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
+- 99 unit tests across 11 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation, visual language consistency, **cast/counter pipeline + active-casts**
+- Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
+- Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
+
+---
+
+## Pending — Phase 2 detail
+
+### CP4 — Status engine v2 (next)
+
+- `StatusDef.category`, `.gates`, `.stacking`, `.dispellable`
+- Counter primitives as `EffectFn`s: cleanse / dispel / purify / removeStatus / applyImmunity
+- Expanded catalog: 9 new statuses on top of existing 3 (poison, overclock, frost stay)
+- `/status` chat command listing active ailments with remaining durations
+- Gate integration in `cast.ts` validation (silenced blocks cast, confused re-rolls target, weakened applies multipliers)
+
+### CP5 — Item system + provenance
+
+- Prisma models: `Item`, `ItemTransfer` (with HMAC signature on each transfer)
+- `ItemDef` registry mirroring spell defs; items reuse spell effect primitives
+- Replaces current `InventoryItem` model
+- Migration from existing potions to new `Item` rows
+
+### CP6 — Position-based loot
+
+- Loot anchor data per map (initial: hard-coded for the freestyle map)
+- Anchor proximity check on every `PLAYER_GRIDPOS` event
+- Quality function: `f(player.level, anchor.tier, random)` → item kind + rarity
+- Single-pickup or respawning anchors
+
+---
+
+## Pending — Beyond Phase 2
+
+### Phase 3 — Content + replay viewer
+
+- 10 spell families seeded (`projectile`, `aoe-burst`, `dot-applier`, `cc-applier`, `buff-applier`, `counter`, `mobility-dash`, `mobility-blink`, `heal-self`, `summon-decoy`)
+- ~50 spell variants distributed across the 17 categories
+- 30 items across 5 kinds (consumable, wand, ring, weapon, trinket)
+- `PositionLog` Prisma model — sampled positions per tick
+- Read-only web viewer (sibling Node app) for scrubbing past matches via `CombatLog` + `PositionLog`
+
+### Phase 4 — Persistent / social
+
+- Cycle-type roles (Scout / Sentinel / Striker / Tank) via `.ct` files
+- Persistent guilds (replace in-memory parties)
+- Leaderboard API + read-only web admin
+- AI boss / PvE encounters with telegraphed AoEs
+- Authentication strategy: own authority vs. piggyback on `forums3.armagetronad.net`
+
+### Phase 5 — Competitive ecosystem
+
+- Tournaments, seasonal resets
+- Balance dashboards from `CombatLog` distributions
+- Anti-cheat hardening
+- Spectator-mode polish (live HUDs)
+
+### Phase 6 — Marketplace (separate workstream)
+
+Real-money trading for items. Compliance gates *first*:
+- Payments (Stripe/Razorpay), PCI scope, refunds, chargebacks
+- Legal review — real-money trading is gambling in some jurisdictions
+- Tax reporting, custodial obligations, KYC, age gates
+- Anti-cheat — item provenance already baked into Phase 2 CP5
+
+Treated as its own product, not an Armagetron mod feature.
+
+---
+
+## Open questions / known risks
+
+- **Per-player physics commands speculative.** `CYCLE_SPEED <player> <value>` etc. are typed and emitted by the status engine, but no probe has confirmed the engine accepts the per-player form. First in-game `/turbo` or status application will reveal whether `docker compose logs armagetron | grep -i "command .* unknown"` is clean. Fallback if rejected: zone-mediated effect application (`PLAYER_GRIDPOS` + ephemeral target zones — all primitives already verified).
+- **Bot inclusion in `onGrid`.** Bots emit `PLAYER_AI_ENTERED`, not `PLAYER_ENTERED_GRID`. session.ts currently only listens to the latter. Easy follow-up during CP4: wire AI entry into the same handler so `/fireball` random-target picks bots too.
+- **Per-player private whispers.** `PLAYER_MESSAGE <name>` silently drops in 0.2.9_alpha. Current workaround broadcasts with `[name]` prefix — everyone sees the line. Could revisit if we identify a working private-message command.
+- **Visual noise at 2000 spells.** This is the biggest non-technical risk. Every new spell must pull from `CATEGORY_STYLE`. Code review must enforce this. If the visual language slips, players can't read combat and the spectacle pitch collapses.
+- **Marketplace compliance.** Real-money trading needs legal review before shipping. Phase 4+ workstream — flagged but not scheduled.
+
+---
+
+## Resume cheat sheet
+
+When picking the project back up:
+
+```bash
+cd /Users/aaditya/Desktop/Work/neonquest/hq
+
+# State check
+git log --oneline                 # last commit
+npm test                          # expect 85 passing
+docker compose ps                 # is anything still running?
+
+# Read in order of priority
+cat PROGRESS.md                   # this file — what & next
+cat STATUS.md                     # how the code/runtime is structured
+cat neonquest_roadmap.md          # why the design is shaped this way
+
+# Resume by starting CP3
+# (cast/counter pipeline rewrite — see "CP3" section above)
+```
+
+After CP3 lands, update this file's "Done" section, move CP3's "Pending" entry above the line, and pick the next pending CP.
+
+---
+
+## Reference docs
+
+- [`STATUS.md`](./STATUS.md) — code state, architecture, how-to-run
+- [`neonquest_roadmap.md`](./neonquest_roadmap.md) — vision, philosophy, scaling matrix, phased plan
+- [`docs/engine-surface.md`](./docs/engine-surface.md) — empirical engine capabilities (incoming events + outgoing commands)
+- [`prisma/schema.prisma`](./prisma/schema.prisma) — DB schema
+- Plan file (for Claude Code sessions): `/Users/aaditya/.claude/plans/fancy-soaring-fiddle.md`
+- Prior implementation (reference, retired): `/Users/aaditya/Desktop/Work/nq-shadow/`

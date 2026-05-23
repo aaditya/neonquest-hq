@@ -1,24 +1,33 @@
-// Spell cast orchestrator.
+// Two-phase cast machine. Flow:
 //
-// Flow:
-//   1. Look up the SpellDef in the registry.
-//   2. Pure validation (on-grid, level, cooldown, mana) — `validateCast`
-//      lives here as an exported pure function for unit testing.
-//   3. Deduct mana, set cooldown.
-//   4. Resolve target via the targeting strategy.
-//   5. Run each effect in order, awaiting async ones.
+//   1.  Look up the SpellDef.
+//   2.  Pure validation — on-grid, level, cooldown, mana, status gates
+//       (silenced) — exported as `validateCast` for unit testing.
+//   3.  Deduct mana, set cooldown, resolve target (confused re-rolls here).
+//   4.  Compute castTimeMs (override > scaling > instant). If 0, resolve
+//       immediately. Otherwise:
+//         a. Announce the cast intent to the server.
+//         b. Register an ActiveCast row.
+//         c. Schedule resolveActiveCast(id) via setTimeout.
+//       Counter spells can intercept any time before interruptUntilMs.
+//   5.  On resolve: if countered, apply the action (negate skips effects,
+//       reflect redirects target). Else run effects in order. Write one
+//       CombatLog row reflecting the final outcome.
 //
 // Effects communicate side effects via the command queue, so a slow Prisma
-// write inside an effect doesn't block the next effect's queueing — only
-// the await itself.
+// write inside an effect doesn't block the next effect's queueing.
 
 import { getPlayer, logCast, setMana, type CombatLogEntry } from "../../db/repo.js";
-import { sayTo } from "../../armagetron/commands.js";
-import { err, warn } from "../../armagetron/colors.js";
+import type { CastResult } from "@prisma/client";
+import { sayTo, say } from "../../armagetron/commands.js";
+import { err, info, name as nameC, spell as spellC, warn } from "../../armagetron/colors.js";
 import { onGrid } from "../session.js";
 import { log } from "../../log.js";
 import { resolveTarget } from "../targeting/index.js";
+import { castTime as scaledCastTime } from "../scaling/index.js";
+import { get as getStatus } from "../status/state.js";
 import { getSpell } from "./registry.js";
+import * as active from "./active-casts.js";
 import type { CastContext, ResolvedTarget, SpellDef } from "./types.js";
 
 // --------------------------------------------------------------------------
@@ -35,10 +44,26 @@ export function validateCast(args: {
   cooldownExpiresAt: number;
   nowSec: number;
   isOnGrid: boolean;
+  /** True iff player has a `silenced` status active. */
+  silenced?: boolean;
+  /** Mana cost after applying any status multipliers. */
+  effectiveManaCost?: number;
+  /** True iff player has a cast still in window. One cast at a time per caster. */
+  alreadyCasting?: boolean;
 }): ValidationResult {
-  const { spell, player, cooldownExpiresAt, nowSec, isOnGrid } = args;
+  const {
+    spell, player, cooldownExpiresAt, nowSec, isOnGrid,
+    silenced = false, alreadyCasting = false,
+  } = args;
+  const effectiveManaCost = args.effectiveManaCost ?? spell.manaCost;
   if (!isOnGrid) {
     return { ok: false, reason: "You must be alive and on the grid to cast spells." };
+  }
+  if (silenced) {
+    return { ok: false, reason: "You are silenced and cannot cast." };
+  }
+  if (alreadyCasting) {
+    return { ok: false, reason: "You're already casting a spell." };
   }
   const gate = spell.levelGate ?? 0;
   if (gate > player.level) {
@@ -48,10 +73,10 @@ export function validateCast(args: {
     const remaining = Math.ceil(cooldownExpiresAt - nowSec);
     return { ok: false, reason: `${spell.id} on cooldown (${remaining}s).` };
   }
-  if (player.mana < spell.manaCost) {
+  if (player.mana < effectiveManaCost) {
     return {
       ok: false,
-      reason: `Not enough mana for ${spell.id}: need ${spell.manaCost}, have ${player.mana}.`,
+      reason: `Not enough mana for ${spell.id}: need ${effectiveManaCost}, have ${player.mana}.`,
     };
   }
   return { ok: true };
@@ -82,7 +107,7 @@ export function resetCooldowns(): void {
 }
 
 // --------------------------------------------------------------------------
-// Cast entry point — what handleCast / chat router calls.
+// Helpers
 // --------------------------------------------------------------------------
 
 function targetMeta(target: ResolvedTarget): Pick<CombatLogEntry, "targetName" | "targetX" | "targetY"> {
@@ -104,12 +129,127 @@ function targetMeta(target: ResolvedTarget): Pick<CombatLogEntry, "targetName" |
 }
 
 function writeLog(entry: CombatLogEntry): void {
-  // Fire-and-forget so telemetry latency doesn't enter the combat path. We
-  // still log failures via the logger.
+  // Fire-and-forget — telemetry latency must not enter the combat path.
   logCast(entry).catch((e: unknown) => {
     log.error("combat log write failed", { caster: entry.caster, spellId: entry.spellId, err: String(e) });
   });
 }
+
+function manaMultFromStatus(player: string): number {
+  return getStatus(player, "weakened") ? 1.5 : 1;
+}
+
+function redirectToCaster(target: ResolvedTarget, caster: string): ResolvedTarget {
+  if (target.kind === "single") return { ...target, player: caster };
+  if (target.kind === "aoe") return { ...target, players: [caster] };
+  return target;
+}
+
+function effectiveCastTimeMs(spell: SpellDef, casterLevel: number): number {
+  if (spell.instant) return 0;
+  if (spell.castTimeMs !== undefined) return Math.max(0, spell.castTimeMs);
+  return scaledCastTime(casterLevel);
+}
+
+// --------------------------------------------------------------------------
+// Resolve — fire effects, write the CombatLog row.
+// --------------------------------------------------------------------------
+
+export async function resolveActiveCast(id: string): Promise<void> {
+  const c = active.get(id);
+  if (!c) return;
+  if (c.status === "resolved" || c.status === "rejected") return;
+
+  const startedAt = c.startedAtMs;
+  let target = c.target;
+  let result: CastResult = "OK";
+  let reason: string | null = null;
+
+  // Status-driven target re-roll. `confused` means the player can't reliably
+  // pick targets; we re-resolve random-other-on-grid at the moment of
+  // resolution.
+  if (getStatus(c.caster, "confused") && c.spell.targeting === "random-other-on-grid") {
+    target = resolveTarget("random-other-on-grid", c.caster);
+  }
+
+  if (c.status === "countered-negate" || c.status === "countered-absorb") {
+    result = "INTERRUPTED";
+    reason = `negated by ${c.counteredBy ?? "?"}`;
+    active.markResolved(id);
+    writeLog({
+      caster: c.caster,
+      spellId: c.spell.id,
+      result,
+      reason,
+      latencyMs: Date.now() - startedAt,
+      ...targetMeta(target),
+    });
+    sayTo(c.caster, warn(`${c.spell.id} was countered by ${c.counteredBy ?? "?"}.`));
+    return;
+  }
+
+  if (c.status === "countered-reflect") {
+    target = redirectToCaster(target, c.caster);
+    result = "REFLECTED";
+    reason = `reflected by ${c.counteredBy ?? "?"}`;
+    say(info(`${nameC(c.counteredBy ?? "?")} reflects ${spellC(c.spell.id)} back at ${nameC(c.caster)}!`));
+  }
+
+  // weaken / echo are TODOs — for now they run normally and we annotate.
+  if (c.status === "countered-weaken") {
+    reason = `weakened by ${c.counteredBy ?? "?"}`;
+  }
+  if (c.status === "countered-echo") {
+    reason = `echoed by ${c.counteredBy ?? "?"}`;
+  }
+
+  if (target.kind === "none") {
+    active.markResolved(id);
+    writeLog({
+      caster: c.caster,
+      spellId: c.spell.id,
+      result: "NO_TARGET",
+      reason: target.reason,
+      latencyMs: Date.now() - startedAt,
+    });
+    sayTo(c.caster, warn(target.reason));
+    return;
+  }
+
+  const ctx: CastContext = {
+    caster: c.caster,
+    casterLevel: c.casterLevel,
+    target,
+    spell: c.spell,
+    activeCastId: id,
+  };
+
+  log.info("resolve", { name: c.caster, spell: c.spell.id, target: target.kind, status: c.status });
+
+  for (const effect of c.spell.effects) {
+    try {
+      await effect(ctx);
+    } catch (e: unknown) {
+      result = "ERROR";
+      reason = e instanceof Error ? e.message : String(e);
+      log.error("effect error", { spell: c.spell.id, err: e instanceof Error ? e.stack : String(e) });
+    }
+  }
+
+  active.markResolved(id);
+  writeLog({
+    caster: c.caster,
+    spellId: c.spell.id,
+    result,
+    reason,
+    latencyMs: Date.now() - startedAt,
+    ...targetMeta(target),
+  });
+}
+
+// --------------------------------------------------------------------------
+// Cast entry point — what handleCast / chat router calls.
+// --------------------------------------------------------------------------
 
 export async function cast(name: string, spellId: string): Promise<void> {
   const startedAt = Date.now();
@@ -117,10 +257,8 @@ export async function cast(name: string, spellId: string): Promise<void> {
   if (!spell) {
     sayTo(name, err(`Unknown spell: ${spellId}`));
     writeLog({
-      caster: name,
-      spellId,
-      result: "REJECTED",
-      reason: "unknown spell",
+      caster: name, spellId,
+      result: "REJECTED", reason: "unknown spell",
       latencyMs: Date.now() - startedAt,
     });
     return;
@@ -130,80 +268,87 @@ export async function cast(name: string, spellId: string): Promise<void> {
   if (!player) {
     sayTo(name, err("Player record not found. Reconnect to initialize."));
     writeLog({
-      caster: name,
-      spellId,
-      result: "REJECTED",
-      reason: "no player record",
+      caster: name, spellId,
+      result: "REJECTED", reason: "no player record",
       latencyMs: Date.now() - startedAt,
     });
     return;
   }
 
   const nowSec = Date.now() / 1000;
+  const manaMult = manaMultFromStatus(name);
+  const effectiveManaCost = Math.ceil(spell.manaCost * manaMult);
+
   const v = validateCast({
     spell,
     player: { level: player.level, mana: player.mana },
     cooldownExpiresAt: cooldownExpiresAt(name, spellId),
     nowSec,
     isOnGrid: onGrid.has(name),
+    silenced: !!getStatus(name, "silenced"),
+    effectiveManaCost,
+    alreadyCasting: !!active.getActiveForCaster(name),
   });
   if (!v.ok) {
     sayTo(name, warn(v.reason));
     writeLog({
-      caster: name,
-      spellId,
-      result: "REJECTED",
-      reason: v.reason,
+      caster: name, spellId,
+      result: "REJECTED", reason: v.reason,
       latencyMs: Date.now() - startedAt,
     });
     return;
   }
 
-  // Deduct mana + set cooldown before the effect runs so a slow DB write
-  // can't let a player double-cast.
-  await setMana(name, player.mana - spell.manaCost);
+  // Deduct mana + set cooldown before the cast window opens so a slow DB
+  // write can't let a player double-cast.
+  await setMana(name, player.mana - effectiveManaCost);
   setCooldown(name, spellId, nowSec + spell.cooldownSec);
 
   const target = resolveTarget(spell.targeting, name);
   if (target.kind === "none") {
     sayTo(name, warn(target.reason));
     writeLog({
-      caster: name,
-      spellId,
-      result: "NO_TARGET",
-      reason: target.reason,
+      caster: name, spellId,
+      result: "NO_TARGET", reason: target.reason,
       latencyMs: Date.now() - startedAt,
+      ...targetMeta(target),
     });
     return;
   }
 
-  const ctx: CastContext = {
+  const castTimeMs = effectiveCastTimeMs(spell, player.level);
+  const nowMs = Date.now();
+  const interruptUntilMs = nowMs + castTimeMs * 0.4;
+  const resolveAtMs = nowMs + castTimeMs;
+  const id = active.nextCastId(name);
+
+  active.register({
+    id,
     caster: name,
     casterLevel: player.level,
-    target,
     spell,
-  };
+    target,
+    startedAtMs: startedAt,
+    resolveAtMs,
+    interruptUntilMs,
+    castTimeMs,
+    status: "pending",
+  });
 
-  log.info("cast", { name, spell: spell.id, target: target.kind });
-
-  let result: "OK" | "ERROR" = "OK";
-  let errorReason: string | null = null;
-  for (const effect of spell.effects) {
-    try {
-      await effect(ctx);
-    } catch (e: unknown) {
-      result = "ERROR";
-      errorReason = e instanceof Error ? e.message : String(e);
-      log.error("effect error", { spell: spell.id, err: e instanceof Error ? e.stack : String(e) });
-    }
+  if (castTimeMs > 0) {
+    // Broadcast cast intent so opponents have a chance to counter. The
+    // window-close timing is what gates counters server-side; this is just
+    // the UI heads-up.
+    say(info(`${nameC(name)} is casting ${spellC(spell.id)}...`));
+    setTimeout(() => {
+      resolveActiveCast(id).catch((e: unknown) => {
+        log.error("resolve error", { id, err: String(e) });
+      });
+    }, castTimeMs).unref();
+    return;
   }
 
-  writeLog({
-    caster: name,
-    spellId,
-    result,
-    reason: errorReason,
-    latencyMs: Date.now() - startedAt,
-    ...targetMeta(target),
-  });
+  // Instant cast — resolve inline so callers (and tests) see effects fire
+  // before cast() returns.
+  await resolveActiveCast(id);
 }
