@@ -125,7 +125,7 @@ neonquest/hq/
 | `/help` | ✅ | Color-coded command list |
 | `/spells` | ✅ | Filtered to only show unlocked spells |
 | `/fireball` | ✅* | Spawns moving death zone away from caster (see Known Issues). Cast time = `scaling.castTime(level)`. |
-| `/turbo` | ✅ | `CYCLE_SPEED 50` until round end. Cast time = `scaling.castTime(level)`. |
+| `/turbo` | ✅ | Per-caster `CYCLE_BRAKE -40` (brake button accelerates only the caster) until round end. Cast time = `scaling.castTime(level)`. |
 | `/heal` | ✅ | `CYCLE_RUBBER 20`. Cast time = `scaling.castTime(level)`. |
 | `/ward` | ✅ | Instant counter spell. Negates any in-window attack-projectile/aoe/targeted/zone cast. Pays proportional mana (0.7× incoming). |
 | `/inv` | ✅ | Lists held potions |
@@ -162,6 +162,9 @@ Each is an incremental milestone off the MVP. None block each other.
 
 Newest first. Each entry summarizes a session.
 
+- **`/turbo` redesign — per-caster brake-to-boost**
+  - Now sets `CYCLE_BRAKE <caster> -40` instead of the global `CYCLE_SPEED 50`. Only the caster gets the buff, and they have to hold brake to feel it. New `CYCLE_BRAKE_PLAYER` Command kind serializes to `CYCLE_BRAKE <name> <value>` (same speculative per-player pattern as CYCLE_SPEED_PLAYER).
+  - turbo.ts tracks active casters in a module-level set; `session.onRoundStarted` calls `clearAllTurbos()` to emit a baseline-30 reset for each before re-grounding everyone, since per-player overrides don't get wiped by the round-start freestyle.sty re-INCLUDE.
 - **Phase 2 CP3: cast/counter pipeline rewrite**
   - `cast()` is now two-phase. Validation deducts mana, registers an `ActiveCast`, schedules a setTimeout for resolution at `now + castTimeMs`. During the cast window opponents can fire counter-spells. Interrupt window is the first 40% of cast time.
   - New `src/game/spells/active-casts.ts` indexes in-flight casts. `findInterruptable({categories, nowMs, excludeCaster})` is the core query counters use.

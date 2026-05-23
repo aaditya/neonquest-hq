@@ -14,6 +14,7 @@ import { getOrCreatePlayer } from "../db/repo.js";
 import { sayTo } from "../armagetron/commands.js";
 import { brand, info, stat } from "../armagetron/colors.js";
 import { removeAll as removeAllStatuses } from "./status/apply.js";
+import { clearAllTurbos } from "./spells/defs/turbo.js";
 import { log } from "../log.js";
 
 export const active = new Set<string>();
@@ -80,6 +81,10 @@ export function onDeath(name: string): void {
 }
 
 export function onRoundStarted(): void {
+  // Per-player physics overrides (e.g. /turbo's brake flip) don't get reset
+  // by the global freestyle.sty re-INCLUDE, so each registered effect type
+  // is responsible for clearing its own state at round boundaries.
+  clearAllTurbos();
   // Everyone connected respawns at round boundary. We can't distinguish
   // "joined the round" from "spectating this round" without extra events,
   // so we approximate: everyone in active is back on grid. Spectators who

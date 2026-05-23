@@ -60,4 +60,10 @@ describe("command emitter (stdout serialization)", () => {
     flush();
     expect(captured).toEqual(["CYCLE_SPEED 50\n"]);
   });
+
+  it("emits per-player CYCLE_BRAKE for turbo's brake-to-boost", () => {
+    emit({ kind: "CYCLE_BRAKE_PLAYER", player: "alice", value: -40 });
+    flush();
+    expect(captured).toEqual(["CYCLE_BRAKE alice -40\n"]);
+  });
 });

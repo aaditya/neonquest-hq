@@ -1,7 +1,7 @@
 // Barrel of effect primitives. Spell defs import from here.
 
 export { spawnZone } from "./spawn-zone.js";
-export { modifySpeed, modifyRubber } from "./modify-physics.js";
+export { modifySpeed, modifyRubber, modifyBrakePlayer } from "./modify-physics.js";
 export { announce, notify } from "./messaging.js";
 export { killTarget } from "./kill.js";
 export { applyStatus } from "./apply-status.js";

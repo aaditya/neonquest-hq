@@ -22,6 +22,7 @@ function priorityFor(cmd: Command): Priority {
     case "CYCLE_SPEED_PLAYER":
     case "CYCLE_RUBBER_PLAYER":
     case "CYCLE_DELAY_PLAYER":
+    case "CYCLE_BRAKE_PLAYER":
     case "INCLUDE":
       return Priority.Gameplay;
     case "SAY":
@@ -85,6 +86,9 @@ export function emit(cmd: Command, opts: EmitOpts = {}): void {
       return;
     case "CYCLE_DELAY_PLAYER":
       emitLine(`CYCLE_DELAY ${cmd.player} ${cmd.value}`, priority);
+      return;
+    case "CYCLE_BRAKE_PLAYER":
+      emitLine(`CYCLE_BRAKE ${cmd.player} ${cmd.value}`, priority);
       return;
     case "SPAWN_ZONE": {
       const target = cmd.targetSize ?? cmd.radius;

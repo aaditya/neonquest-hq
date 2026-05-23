@@ -40,6 +40,10 @@ export type Command =
   | { kind: "CYCLE_SPEED_PLAYER"; player: string; value: number }
   | { kind: "CYCLE_RUBBER_PLAYER"; player: string; value: number }
   | { kind: "CYCLE_DELAY_PLAYER"; player: string; value: number }
+  // Per-player brake override. Negative values flip brake polarity so the
+  // brake button accelerates instead of decelerates — that's the engine
+  // behaviour `/turbo` relies on.
+  | { kind: "CYCLE_BRAKE_PLAYER"; player: string; value: number }
   | { kind: "RAW"; line: string }
   | {
       kind: "SPAWN_ZONE";
