@@ -14,8 +14,11 @@ const BASELINE = 30;
 
 export const overclock: StatusDef = {
   id: "overclock",
+  category: "buff",
   name: "Overclocked",
   defaultDurationMs: 30_000,
+  dispellable: true,
+  stacking: "refresh",
 
   onApply(player) {
     emit({ kind: "CYCLE_SPEED_PLAYER", player, value: BOOST });

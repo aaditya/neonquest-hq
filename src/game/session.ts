@@ -14,6 +14,7 @@ import { getOrCreatePlayer } from "../db/repo.js";
 import { sayTo } from "../armagetron/commands.js";
 import { brand, info, stat } from "../armagetron/colors.js";
 import { removeAll as removeAllStatuses } from "./status/apply.js";
+import { clearAll as clearAllImmunities } from "./status/immunity.js";
 import { clearAllTurbos } from "./spells/defs/turbo.js";
 import { log } from "../log.js";
 
@@ -65,6 +66,7 @@ export async function onPlayerLeft(name: string): Promise<void> {
   onGrid.delete(name);
   positionMap.delete(name);
   removeAllStatuses(name);
+  clearAllImmunities(name);
   log.info("player left", { name });
 }
 

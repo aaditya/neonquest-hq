@@ -128,6 +128,7 @@ neonquest/hq/
 | `/turbo` | ✅ | Per-caster `CYCLE_BRAKE -40` (brake button accelerates only the caster) until round end. Cast time = `scaling.castTime(level)`. |
 | `/heal` | ✅ | `CYCLE_RUBBER 20`. Cast time = `scaling.castTime(level)`. |
 | `/ward` | ✅ | Instant counter spell. Negates any in-window attack-projectile/aoe/targeted/zone cast. Pays proportional mana (0.7× incoming). |
+| `/status` | ✅ | Lists every active status on the caller with remaining duration, sorted soonest-first. |
 | `/inv` | ✅ | Lists held potions |
 | `/drink red`, `/drink brown` | ✅ | Restore mana / gain level |
 | `/craft red red` | ✅ | Atomic Prisma transaction → 1 brown potion |
@@ -162,6 +163,15 @@ Each is an incremental milestone off the MVP. None block each other.
 
 Newest first. Each entry summarizes a session.
 
+- **Phase 2 CP4: status engine v2**
+  - `StatusDef` extended with `category` (5 categories), `dispellable`, `stacking` (`stack`/`refresh`/`ignore`), and `gates` (`cantCast`, `cantUseItems`, `randomTargeting`, `castTimeMult`, `manaCostMult`).
+  - Canonical 12-status catalog landed: poison, mana-burn, bleed (dot); silenced, rooted (cc); slowed, confused (debuff); overclock, warded, phased (buff); doom, marked (hex). `frost` dropped; CP3 placeholder statuses (`entropy`/`slipstream`/`fracture`/`weakened`) dropped.
+  - Per-player immunity store (`src/game/status/immunity.ts`) — applied via the new `applyImmunity` counter primitive and self-applied by `phased`'s `onApply`.
+  - Cast validation is now data-driven: `gatesFor(player)` walks active statuses' defs and composes the gates. Adding a new gate-bearing status no longer touches cast.ts.
+  - Counter primitives as `EffectFn`s: `cleanse(category?)`, `dispel()`, `purify(category)`, `removeStatus(id)`, `applyImmunity(category, ms)`.
+  - `/status` chat command lists active ailments coloured by category, sorted soonest-first.
+  - `registerStatusTicker()` now actually runs at boot — pre-existing bug where the ticker was defined but never registered.
+  - 22 new tests; 121 total.
 - **`/turbo` redesign — per-caster brake-to-boost**
   - Now sets `CYCLE_BRAKE <caster> -40` instead of the global `CYCLE_SPEED 50`. Only the caster gets the buff, and they have to hold brake to feel it. New `CYCLE_BRAKE_PLAYER` Command kind serializes to `CYCLE_BRAKE <name> <value>` (same speculative per-player pattern as CYCLE_SPEED_PLAYER).
   - turbo.ts tracks active casters in a module-level set; `session.onRoundStarted` calls `clearAllTurbos()` to emit a baseline-30 reset for each before re-grounding everyone, since per-player overrides don't get wiped by the round-start freestyle.sty re-INCLUDE.

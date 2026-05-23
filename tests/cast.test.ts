@@ -27,7 +27,9 @@ import { cast, validateCast, resetCooldowns, resolveActiveCast } from "../src/ga
 import { SPELLS } from "../src/game/spells/registry.js";
 import * as active from "../src/game/spells/active-casts.js";
 import { reset as resetActive } from "../src/game/spells/active-casts.js";
-import { reset as resetStatus, set as setStatusRaw } from "../src/game/status/state.js";
+import { reset as resetStatus } from "../src/game/status/state.js";
+import { apply as applyStatus } from "../src/game/status/apply.js";
+import { reset as resetImmunity } from "../src/game/status/immunity.js";
 import { onGrid } from "../src/game/session.js";
 import { setPosition } from "../src/game/session.js";
 import { reset as resetQueue } from "../src/armagetron/queue.js";
@@ -176,6 +178,7 @@ describe("cast pipeline — counter integration", () => {
     onGrid.clear();
     resetActive();
     resetStatus();
+    resetImmunity();
     resetCooldowns();
     resetQueue();
     stdoutSpy = silentStdout();
@@ -258,5 +261,52 @@ describe("cast pipeline — counter integration", () => {
     expect(combatLog.some(
       (r) => r.caster === "alice" && r.spellId === "fireball" && r.result === "INTERRUPTED",
     )).toBe(true);
+  });
+});
+
+// CP4 — data-driven gates. The cast.ts validation reads gates off active
+// status defs; specific status ids no longer appear in cast.ts. Verifying
+// here that applying the canonical statuses produces the expected behaviour
+// via the def lookup, not via id-matching.
+describe("cast pipeline — CP4 data-driven gates", () => {
+  let stdoutSpy: ReturnType<typeof silentStdout>;
+
+  beforeEach(() => {
+    players.clear();
+    combatLog.length = 0;
+    onGrid.clear();
+    resetActive();
+    resetStatus();
+    resetImmunity();
+    resetCooldowns();
+    resetQueue();
+    stdoutSpy = silentStdout();
+  });
+
+  afterEach(() => stdoutSpy.mockRestore());
+
+  it("a silenced caster is rejected even though cast.ts knows no id called 'silenced'", async () => {
+    seedPlayer("alice", { level: 10, mana: 100 });
+    applyStatus("alice", "silenced");
+    await cast("alice", "fireball");
+    expect(combatLog.some(
+      (r) => r.result === "REJECTED" && /silenced/i.test(String(r.reason)),
+    )).toBe(true);
+    // No active cast registered, no mana deducted.
+    expect(active.getActiveForCaster("alice")).toBeUndefined();
+    expect(players.get("alice")?.mana).toBe(100);
+  });
+
+  it("confused triggers random-target re-roll at resolve via gates lookup", async () => {
+    // We can't easily assert WHICH target gets picked without exposing more
+    // hooks, but we can assert the cast succeeds and registers — proving the
+    // gates lookup path doesn't crash when a status with randomTargeting=true
+    // is active. The actual re-roll is exercised by tests/cast.test.ts CP3
+    // resolution path; CP4 only changes the source of truth.
+    seedPlayer("alice", { level: 10, mana: 100 });
+    seedPlayer("bob");
+    applyStatus("alice", "confused");
+    await cast("alice", "fireball");
+    expect(active.getActiveForCaster("alice")?.status).toBe("pending");
   });
 });

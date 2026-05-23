@@ -18,6 +18,7 @@ import { handleTop } from "./handlers/top.js";
 import { handleParty } from "./handlers/party.js";
 import { handlePartyChat } from "./handlers/partychat.js";
 import { handleCast } from "./handlers/cast.js";
+import { handleStatus } from "./handlers/status.js";
 import { getSpell } from "../game/spells/registry.js";
 
 type Handler = (name: string, args: string[]) => Promise<void> | void;
@@ -32,6 +33,7 @@ const handlers: Record<string, Handler> = {
   top: handleTop,
   party: handleParty,
   p: handlePartyChat,
+  status: handleStatus,
 };
 
 function tokenize(text: string): string[] {

@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP3. 99 unit tests passing. Ready to begin CP4 (status engine v2 — full catalog + categories + gates).
+**Where we are right now**: Phase 2 complete through CP4. 121 unit tests passing. Ready to begin CP5 (item system + provenance).
 
 ---
 
@@ -43,6 +43,48 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP4 — Status engine v2 (landed)
+
+The status engine grew from "three flavours of debuff" into the data backbone for every gate, counter primitive, and future item. Catalog is now the 12 canonical statuses, plumbing is generic.
+
+Type shape changes (`src/game/status/types.ts`):
+
+- New `StatusCategory` union (`dot`/`cc`/`debuff`/`buff`/`hex`) declared in `src/game/status/categories.ts`.
+- `StatusDef` requires `category`, `dispellable`, `stacking`. Optional `gates: { cantCast, cantUseItems, randomTargeting, castTimeMult, manaCostMult }`.
+- `StatusId` is now the canonical 12: `poison, mana-burn, bleed` (dot), `silenced, rooted` (cc), `slowed, confused` (debuff), `overclock, warded, phased` (buff), `doom, marked` (hex). `frost` removed; `entropy/slipstream/fracture/weakened` (CP3 stubs) removed too.
+
+Apply / lifecycle (`src/game/status/apply.ts`):
+
+- `stack` (default): remaining + new duration, capped at 60s.
+- `refresh`: replaces with the new duration.
+- `ignore`: no-op when already active.
+- Immunity (`src/game/status/immunity.ts`) blocks new applications per (player, category). `phased`'s `onApply` self-immunises against dot/cc/debuff for the buff window.
+- `removeAll` walks live status ids instead of a hardcoded list.
+
+Data-driven gates (`src/game/spells/cast.ts`):
+
+- `gatesFor(player)` walks active statuses and composes `cantCast` / `randomTargeting` (OR) and `castTimeMult` / `manaCostMult` (multiply).
+- Validation reads the composite — specific status ids no longer appear in cast.ts. Adding a new gate-bearing status is one def file with `gates: {...}` and no engine changes.
+
+Counter primitives (`src/game/spells/effects/status-primitives.ts`):
+
+- `cleanse(category?)` — remove all dispellable statuses on the target (filter by category if given).
+- `dispel()` — remove one random dispellable cc/debuff.
+- `purify(category)` — remove all dispellable in category.
+- `removeStatus(id)` — targeted removal (antidote → "poison").
+- `applyImmunity(category, ms)` — register an immunity window.
+
+UI / lifecycle:
+
+- `/status` chat handler (`src/chat/handlers/status.ts`) lists active statuses sorted by remaining time, coloured by category, registered in `src/chat/router.ts`.
+- `index.ts` now calls `registerStatusTicker()` at boot. The status ticker was wired but never registered — pre-existing bug from Phase 1 CP4.
+- `session.onPlayerLeft` also clears immunity entries.
+
+Tests:
+
+- `tests/status-v2.test.ts` (22 tests) — catalog metadata invariants, stacking modes, immunity blocking, counter primitives (cleanse / dispel / purify / removeStatus / applyImmunity), removeAll lifecycle, phased self-immunisation.
+- `tests/cast.test.ts` gains two CP4 tests verifying the gates are data-driven (silenced/confused active → cast behaviour without cast.ts knowing the id).
 
 #### CP3 — Cast/counter pipeline (landed)
 
@@ -86,7 +128,8 @@ Files added / modified:
 | **CP1** | ✅ Done | Roadmap rewrite (`neonquest_roadmap.md`): movement-first retired, spells-as-spectacle pivot, scaling matrix, cast/counter pillar, 17 spell categories, 5 status categories, marketplace scoped as Phase 4+. STATUS.md updated. |
 | **CP2** | ✅ Done | Scaling matrix as pure functions (`src/game/scaling/index.ts` + `constants.ts`). 15 new tests pin reference values at L1/L100/L500/L1000. Constants are now the single source of truth for every level-dependent number. |
 | **CP3** | ✅ Done | Cast/counter pipeline rewrite — two-phase machine (validate → cast window → resolve). `src/game/spells/active-casts.ts` tracks in-flight casts; `effects/counter.ts` intercepts by category with proportional mana cost (0.7× incoming). `ward-of-still-air` seed counter spell. Status gates wired (silenced rejects, weakened raises mana cost, confused re-rolls target at resolve). Existing 3 spells now use `castTime(level)` from scaling. CombatLog enum gains `INTERRUPTED` and `REFLECTED`. 14 new tests. |
-| CP4 | ⬜ Next | Status engine v2 — categories, gates, stacking (default `stack`), `dispellable` flag. 12 high-impact statuses. Counter primitives (cleanse / dispel / purify / removeStatus / applyImmunity). `/status` chat command. |
+| **CP4** | ✅ Done | Status engine v2 — `StatusDef` gains `category` (one of 5), `dispellable`, `stacking` (`stack`/`refresh`/`ignore`), `gates` (cantCast / cantUseItems / randomTargeting / castTimeMult / manaCostMult). Canonical 12-status catalog: poison, mana-burn, bleed, silenced, rooted, slowed, confused, overclock, warded, phased, doom, marked. Per-player immunity store. cast.ts validation now reads gates from active defs (no hardcoded ids). Counter primitives: `cleanse`/`dispel`/`purify`/`removeStatus`/`applyImmunity`. `/status` chat command. Status ticker is now actually registered at boot (was a pre-existing bug). 22 new tests. |
+| CP5 | ⬜ Next | Item system + provenance — Prisma `Item` + `ItemTransfer` (signed transfer log baked in from day one for the eventual marketplace). Items reuse spell effect primitives. |
 | CP5 | ⬜ Queued | Item system + provenance — Prisma `Item` + `ItemTransfer` (signed transfer log baked in from day one for the eventual marketplace). Items reuse spell effect primitives. |
 | CP6 | ⬜ Queued | Position-based loot — loot anchors per map, proximity drops on `PLAYER_GRIDPOS`, quality scales with player level + anchor tier. |
 
@@ -106,7 +149,7 @@ Files added / modified:
 
 - 5 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
-- 99 unit tests across 11 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation, visual language consistency, **cast/counter pipeline + active-casts**
+- 121 unit tests across 12 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation, visual language consistency, cast/counter pipeline + active-casts, **status v2 catalog + stacking + immunity + counter primitives**
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -114,15 +157,7 @@ Files added / modified:
 
 ## Pending — Phase 2 detail
 
-### CP4 — Status engine v2 (next)
-
-- `StatusDef.category`, `.gates`, `.stacking`, `.dispellable`
-- Counter primitives as `EffectFn`s: cleanse / dispel / purify / removeStatus / applyImmunity
-- Expanded catalog: 9 new statuses on top of existing 3 (poison, overclock, frost stay)
-- `/status` chat command listing active ailments with remaining durations
-- Gate integration in `cast.ts` validation (silenced blocks cast, confused re-rolls target, weakened applies multipliers)
-
-### CP5 — Item system + provenance
+### CP5 — Item system + provenance (next)
 
 - Prisma models: `Item`, `ItemTransfer` (with HMAC signature on each transfer)
 - `ItemDef` registry mirroring spell defs; items reuse spell effect primitives

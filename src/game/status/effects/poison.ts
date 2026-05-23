@@ -22,8 +22,11 @@ const currentRubber = new Map<string, number>();
 
 export const poison: StatusDef = {
   id: "poison",
+  category: "dot",
   name: "Poisoned",
   defaultDurationMs: 8_000,
+  dispellable: true,
+  stacking: "stack",
   tickEveryMs: 1000, // 1s between drain ticks
 
   onApply(player) {

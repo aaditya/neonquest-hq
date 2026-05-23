@@ -21,6 +21,7 @@ import {
 } from "./game/session.js";
 import { onKill, onSuicide, onTeamkill, onRoundEnded } from "./game/leveling.js";
 import { registerManaTicker } from "./game/mana.js";
+import { registerStatusTicker } from "./game/status/tick.js";
 import { start as startTick, stop as stopTick } from "./runtime/tick.js";
 import { registerQueueFlusher } from "./armagetron/queue.js";
 
@@ -86,6 +87,7 @@ async function main(): Promise<void> {
 
   registerQueueFlusher();
   registerManaTicker();
+  registerStatusTicker();
   startTick();
 
   // Phase 0 probe: capture every raw ladderlog line to a sibling log file

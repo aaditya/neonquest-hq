@@ -25,7 +25,9 @@ import { onGrid } from "../session.js";
 import { log } from "../../log.js";
 import { resolveTarget } from "../targeting/index.js";
 import { castTime as scaledCastTime } from "../scaling/index.js";
-import { get as getStatus } from "../status/state.js";
+import { listFor as listStatusesFor } from "../status/state.js";
+import { getStatusDef } from "../status/registry.js";
+import type { StatusGates } from "../status/types.js";
 import { getSpell } from "./registry.js";
 import * as active from "./active-casts.js";
 import type { CastContext, ResolvedTarget, SpellDef } from "./types.js";
@@ -135,8 +137,31 @@ function writeLog(entry: CombatLogEntry): void {
   });
 }
 
-function manaMultFromStatus(player: string): number {
-  return getStatus(player, "weakened") ? 1.5 : 1;
+/**
+ * Walk every active status on the player and OR/multiply their gate values
+ * into a composite. Status defs that don't declare gates contribute nothing.
+ * This is the single point where cast-time validation reads the status
+ * layer; specific status ids never appear here by design.
+ */
+function gatesFor(player: string): Required<{ [K in keyof StatusGates]: StatusGates[K] }> {
+  const out: Required<{ [K in keyof StatusGates]: StatusGates[K] }> = {
+    cantCast: false,
+    cantUseItems: false,
+    randomTargeting: false,
+    castTimeMult: 1,
+    manaCostMult: 1,
+  };
+  for (const s of listStatusesFor(player)) {
+    const def = getStatusDef(s.id);
+    const g = def?.gates;
+    if (!g) continue;
+    if (g.cantCast) out.cantCast = true;
+    if (g.cantUseItems) out.cantUseItems = true;
+    if (g.randomTargeting) out.randomTargeting = true;
+    if (g.castTimeMult !== undefined) out.castTimeMult = (out.castTimeMult ?? 1) * g.castTimeMult;
+    if (g.manaCostMult !== undefined) out.manaCostMult = (out.manaCostMult ?? 1) * g.manaCostMult;
+  }
+  return out;
 }
 
 function redirectToCaster(target: ResolvedTarget, caster: string): ResolvedTarget {
@@ -165,10 +190,10 @@ export async function resolveActiveCast(id: string): Promise<void> {
   let result: CastResult = "OK";
   let reason: string | null = null;
 
-  // Status-driven target re-roll. `confused` means the player can't reliably
-  // pick targets; we re-resolve random-other-on-grid at the moment of
-  // resolution.
-  if (getStatus(c.caster, "confused") && c.spell.targeting === "random-other-on-grid") {
+  // Status-driven target re-roll. Any status with `gates.randomTargeting`
+  // active on the caster (currently confused, but the check is data-driven)
+  // re-resolves random-other-on-grid at the moment of resolution.
+  if (gatesFor(c.caster).randomTargeting && c.spell.targeting === "random-other-on-grid") {
     target = resolveTarget("random-other-on-grid", c.caster);
   }
 
@@ -276,8 +301,8 @@ export async function cast(name: string, spellId: string): Promise<void> {
   }
 
   const nowSec = Date.now() / 1000;
-  const manaMult = manaMultFromStatus(name);
-  const effectiveManaCost = Math.ceil(spell.manaCost * manaMult);
+  const gates = gatesFor(name);
+  const effectiveManaCost = Math.ceil(spell.manaCost * (gates.manaCostMult ?? 1));
 
   const v = validateCast({
     spell,
@@ -285,7 +310,7 @@ export async function cast(name: string, spellId: string): Promise<void> {
     cooldownExpiresAt: cooldownExpiresAt(name, spellId),
     nowSec,
     isOnGrid: onGrid.has(name),
-    silenced: !!getStatus(name, "silenced"),
+    silenced: !!gates.cantCast,
     effectiveManaCost,
     alreadyCasting: !!active.getActiveForCaster(name),
   });
