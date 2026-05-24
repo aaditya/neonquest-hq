@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP7. 19 live spells, 161 unit tests passing. Ready to begin CP8.
+**Where we are right now**: Phase 2 complete through CP8. 19 live spells, 170 unit tests passing. Ready to begin CP9.
 
 ---
 
@@ -43,6 +43,54 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP8 — PositionLog (landed)
+
+Sampled per-player position writes to a new `PositionLog` table. Unblocks
+the Phase 3 replay viewer and feeds "which anchors actually get visited?"
+analytics for CP6 tuning.
+
+Schema (`prisma/schema.prisma` + migration `20260524083000_position_log`):
+
+- `PositionLog { id BigSerial, at, playerAuth, x Float, y Float }`.
+- Indexes: `(at)` for time-range scans, `(playerAuth, at)` for per-player
+  replay slices.
+- No FK to Player — matches CombatLog precedent; bot positions are valid
+  for replay and FK validation would dominate write cost at our volume.
+
+Sampling + buffering (`src/game/position-log/index.ts`):
+
+- Per-player counter; the Nth call samples (default N=5). At engine's
+  ~3 Hz that's ~0.6 Hz/player → ~35k rows/hr at the 16-player cap.
+- In-memory row buffer, flushed by:
+  - the unified tick loop every `POSITION_LOG_FLUSH_MS` (default 1000ms),
+  - synchronously on overflow once the buffer hits `POSITION_LOG_MAX_BATCH`
+    (default 200 — bounds memory if the DB stalls),
+  - a final drain in `shutdown()` so a graceful exit doesn't drop the
+    in-flight buffer.
+- Flush errors drop the in-flight rows rather than retry; the next tick
+  collects fresh ones. Bounded-memory matters more than completeness for
+  this kind of telemetry.
+- Env config: `POSITION_LOG_ENABLED` / `_SAMPLE_RATE` / `_FLUSH_MS` /
+  `_MAX_BATCH`. Setting `POSITION_LOG_ENABLED=0` skips registration of
+  the flusher (no idle tick work).
+
+Wiring:
+
+- `src/game/session.ts` `setPosition` calls `recordPosition` after the
+  loot proximity check. Synchronous, cheap (Map lookup + push).
+- `onPlayerLeft` calls `clearForPlayer` so a returning player starts
+  sampling from their first event instead of inheriting a stale offset.
+- `src/index.ts` boot registers the flusher alongside the other tickers;
+  `shutdown()` does a final drain before disconnecting Prisma.
+
+Tests (`tests/position-log.test.ts`, 9 tests):
+
+- Sampling: every Nth per player, per-player counter independence,
+  `clearForPlayer` resets cleanly, disabled mode is a no-op, rate=1
+  records every call.
+- Flush: empty buffer no-op, drain → `createMany`, overflow triggers
+  microtask flush, DB error drops rows (buffer stays bounded).
 
 #### CP7 — First spell-content sprint (landed)
 
@@ -311,7 +359,8 @@ Files added / modified:
 | **CP5** | ✅ Done | Item system + provenance — replaces `InventoryItem` with `Item` (cuid, defId, ownerAuth, charges, quality) + signed `ItemTransfer` log. HMAC-SHA256 over `(itemId, fromAuth, toAuth, reason, at)` keyed on `ITEM_HMAC_SECRET`. ItemDef registry mirrors SpellDef; items reuse spell effect primitives via an optional-`spell` CastContext. New `restoreMana` effect. `useItem` runs effects then writes a CONSUME transfer. `drink`/`craft`/`inv`/kill-drop all migrated. 17 new tests. |
 | **CP6** | ✅ Done | Position-based loot — five fixed anchors on the freestyle map. Drop chance = `dropBaseRate * min(1, dropLevel / max(playerLevel, 1))`, rolled independently per item in registry order. New `potion-rainbow` (grants `(2L+1)*5` XP, drop peak at L1 / 95%, ~0.1% at L1000). Anchor reserved synchronously before async DB work; respawn via setTimeout. Visual yellow target zones pulse via the unified tick loop. 18 new tests. |
 | **CP7** | ✅ Done | First content sprint — 15 new declarative spell defs across 9 categories using only existing effect primitives. `restoreMana` gains a `{ toCaster }` option so drain spells (`mana-leech`) can compose with `applyStatus`. `/spells` now groups by category with headers and accepts an optional `/spells <category>` filter. Catalog: 19 spells total spanning 13/17 categories. 5 new tests. |
-| CP8 | ⬜ Next | TBD — candidates: `PositionLog` Prisma model (unblocks Phase 3 replay viewer), `LootDrop` telemetry for data-driven anchor balancing, or AoE `applyStatus` consumers (chained CC spells against multiple targets, requires bot-on-grid wiring for testing). |
+| **CP8** | ✅ Done | `PositionLog` — sampled per-player positions to a new BigSerial table. Per-player counter samples every Nth event (default 5 of ~3 Hz → ~0.6 Hz/player). In-memory buffer flushes via the unified tick loop, on overflow, and during graceful shutdown. Env-driven enable/sample/flush/batch knobs. No FK (bot positions land too, matches CombatLog). 9 new tests. |
+| CP9 | ⬜ Next | TBD — candidates: `LootDrop` telemetry, bot-on-grid wiring (`PLAYER_AI_ENTERED` into `onGrid`), retention sweep for high-volume logs (PositionLog + CombatLog), or replay-viewer read API. |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -327,10 +376,10 @@ Files added / modified:
 
 ### Infrastructure
 
-- 7 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`
+- 8 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`, `position_log`
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
 - 19 live spell defs across 13 categories; counter-spells in two flavours (`ward` negate, `reflect-shield` reflect)
-- 161 unit tests across 16 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn
+- 170 unit tests across 17 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn, **position-log sampling + flush**
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -338,18 +387,21 @@ Files added / modified:
 
 ## Pending — Phase 2 detail
 
-### CP8 — TBD (candidates)
+### CP9 — TBD (candidates)
 
-- **`PositionLog` model.** Sampled per-tick positions to disk, gated on a
-  sampling rate (e.g. every 5th tick). Unblocks the Phase 3 replay viewer
-  and feeds anchor-rebalance analytics ("which anchors actually get
-  visited?").
 - **`LootDrop` telemetry.** Log row per anchor pickup so we can query
   drop-rate vs. player-level distributions and tune `dropLevel` /
   `dropBaseRate` from data, not gut feel.
-- **AoE applyStatus + bot-on-grid wiring.** session.ts only listens for
-  `PLAYER_ENTERED_GRID`, not `PLAYER_AI_ENTERED`. Routing bots into
-  `onGrid` would let chained CC AoEs land on bot targets in dev play.
+- **Bot-on-grid wiring.** session.ts only listens for
+  `PLAYER_ENTERED_GRID`; bots emit `PLAYER_AI_ENTERED`. Routing them
+  through the same handler unlocks AoE / chained CC testing without
+  human seats.
+- **Retention sweep job.** PositionLog and CombatLog grow without bound;
+  a sweep job + per-table retention windows (e.g. 30 days hot,
+  archive thereafter) keeps query times bounded.
+- **Replay-viewer read API.** Small read-only Node service that exposes
+  `GET /replay?from=&to=&player=` joining `PositionLog` + `CombatLog`.
+  Frontend comes later; the API is the wire-format pin.
 - **Second content sprint.** Push toward 30 spells; first templates of
   the family pattern (~50 parametric families × ~40 variants is the
   roadmap's path to 2000 spells, but a single family seed would prove
@@ -413,7 +465,7 @@ cd /Users/aaditya/Desktop/Work/neonquest/hq
 
 # State check
 git log --oneline                 # last commit
-npm test                          # expect 161 passing
+npm test                          # expect 170 passing
 docker compose ps                 # is anything still running?
 
 # Read in order of priority
@@ -421,11 +473,11 @@ cat PROGRESS.md                   # this file — what & next
 cat STATUS.md                     # how the code/runtime is structured
 cat neonquest_roadmap.md          # why the design is shaped this way
 
-# Resume by deciding CP8
+# Resume by deciding CP9
 # (see "Pending — Phase 2 detail" for the candidate set)
 ```
 
-After CP8 lands, update this file's "Done" section, move CP8's "Pending" entry above the line, and pick the next pending CP.
+After CP9 lands, update this file's "Done" section, move CP9's "Pending" entry above the line, and pick the next pending CP.
 
 ---
 

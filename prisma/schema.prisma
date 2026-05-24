@@ -126,6 +126,29 @@ model Session {
   @@index([playerAuth])
 }
 
+// CP8: sampled position log. Drives the Phase 3 replay viewer and the
+// "which anchors actually get visited?" rebalance question. High write
+// volume — `playerAuth` is plain text (matching CombatLog) so bot positions
+// land too and so per-row writes don't pay any FK validation cost.
+//
+// Sampling is configured in `src/game/position-log/index.ts`. Default
+// keeps every 5th PLAYER_GRIDPOS per player; at engine's ~3 Hz that's
+// ~0.6 Hz/player. With 16 players a one-hour match writes ~35k rows.
+//
+// Retention is a Phase 4 concern; once the table outgrows what queries can
+// scan comfortably we'll add a sweep job (e.g. 30 days hot, archive
+// thereafter).
+model PositionLog {
+  id          BigInt   @id @default(autoincrement())
+  at          DateTime @default(now())
+  playerAuth  String
+  x           Float
+  y           Float
+
+  @@index([at])
+  @@index([playerAuth, at])
+}
+
 // Append-only audit of every cast attempt. No foreign-key to Player because
 // bots can cast (eventually) and have no Player row. Drives Phase 4's
 // movement-first invariant checks and balance analytics.

@@ -17,6 +17,7 @@ import { removeAll as removeAllStatuses } from "./status/apply.js";
 import { clearAll as clearAllImmunities } from "./status/immunity.js";
 import { clearAllTurbos } from "./spells/defs/turbo.js";
 import { onPosition as lootOnPosition } from "./loot/anchors.js";
+import { recordPosition as logPosition, clearForPlayer as clearPositionCounter } from "./position-log/index.js";
 import { log } from "../log.js";
 
 export const active = new Set<string>();
@@ -43,6 +44,9 @@ export function setPosition(name: string, x: number, y: number): void {
   // CP6: loot anchors trigger on PLAYER_GRIDPOS proximity. Fire-and-forget;
   // anchors.ts captures errors and reserves the anchor before async work.
   lootOnPosition(name, x, y);
+  // CP8: sampled position log. Synchronous push to an in-memory buffer;
+  // flush happens on the tick loop or on overflow.
+  logPosition(name, x, y);
 }
 
 export function getPosition(name: string): Position | undefined {
@@ -71,6 +75,7 @@ export async function onPlayerLeft(name: string): Promise<void> {
   positionMap.delete(name);
   removeAllStatuses(name);
   clearAllImmunities(name);
+  clearPositionCounter(name);
   log.info("player left", { name });
 }
 

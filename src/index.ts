@@ -23,6 +23,7 @@ import { onKill, onSuicide, onTeamkill, onRoundEnded } from "./game/leveling.js"
 import { registerManaTicker } from "./game/mana.js";
 import { registerStatusTicker } from "./game/status/tick.js";
 import { registerLootTicker } from "./game/loot/anchors.js";
+import { registerPositionLogFlusher, flush as flushPositionLog } from "./game/position-log/index.js";
 import { start as startTick, stop as stopTick } from "./runtime/tick.js";
 import { registerQueueFlusher } from "./armagetron/queue.js";
 
@@ -78,6 +79,9 @@ async function dispatch(ev: Event): Promise<void> {
 async function shutdown(reason: string): Promise<void> {
   log.info("shutdown", { reason });
   stopTick();
+  // Drain any buffered PositionLog rows before disconnecting. Best-effort;
+  // dropping a few sampled positions on a crash isn't catastrophic.
+  await flushPositionLog().catch((err: unknown) => log.error("position-log final flush failed", { err: String(err) }));
   await prisma.$disconnect().catch((err: unknown) => log.error("prisma disconnect failed", { err: String(err) }));
   process.exit(0);
 }
@@ -90,6 +94,7 @@ async function main(): Promise<void> {
   registerManaTicker();
   registerStatusTicker();
   registerLootTicker();
+  registerPositionLogFlusher();
   startTick();
 
   // Phase 0 probe: capture every raw ladderlog line to a sibling log file
