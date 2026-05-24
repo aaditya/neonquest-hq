@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP6. 156 unit tests passing. Ready to begin CP7 (next checkpoint TBD).
+**Where we are right now**: Phase 2 complete through CP7. 19 live spells, 161 unit tests passing. Ready to begin CP8.
 
 ---
 
@@ -43,6 +43,61 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP7 — First spell-content sprint (landed)
+
+15 new declarative spell defs land the original Phase 2 goal: prove the
+component spell system scales by composition, not special cases. Every
+new spell is ~15 lines, every effect is reused from the existing
+primitive library, and the catalog now covers 13 of the 17 categories
+(summon / terrain / meta / resurrection still require engine work).
+
+New spells (`src/game/spells/defs/`):
+
+| Category           | Spells                                                |
+|--------------------|-------------------------------------------------------|
+| attack-projectile  | `bolt`                                                |
+| attack-zone        | `minefield`                                           |
+| attack-targeted    | `execute` (killTarget), `rend`, `mana-leech`          |
+| debuff             | `hex-of-decay`, `mind-spike`, `mark-of-doom`          |
+| control            | `binding-coil`, `snare`                               |
+| mobility           | `dash`                                                |
+| defense            | `bulwark`                                             |
+| phasing            | `phase-shift`                                         |
+| utility            | `antidote`                                            |
+| counter            | `reflect-shield` (action `reflect`, vs ward's `negate`) |
+
+Primitive coverage summary (existing + CP7):
+
+- `spawnZone` — fireball, bolt, minefield (3 variants from small/fast to
+  large/slow)
+- `killTarget` — execute (first user)
+- `applyStatus` — 10 spell uses across all 5 status categories
+- `restoreMana` — mana-leech via the new `toCaster` option (also used
+  by potion-red)
+- `counter` — ward (negate), reflect-shield (reflect)
+- `purify` — antidote
+
+API tweak (`src/game/spells/effects/restore-mana.ts`): `restoreMana`
+gains a `{ toCaster?: boolean }` option so drain-style spells (target
+the enemy, recover the mana yourself) can compose with `applyStatus`
+without a custom effect.
+
+`/spells` handler (`src/chat/handlers/spells.ts`):
+
+- Now groups output by category with `-- category --` headers.
+- Optional category filter: `/spells attack-aoe` (exact) or `/spells
+  attack` (prefix match — single match only, else "unknown").
+- Listing past 10 spells is the threshold the roadmap called out for
+  this change.
+
+Test catalog (`tests/spells.test.ts`):
+
+- Dropped the brittle `["fireball","heal","turbo","ward"]` exact match.
+- New invariants: every spell has a canonical category, manaCost > 0,
+  cooldown >= 0, at least one effect; counter spells have a `counters`
+  config with at least one category; catalog covers >= 12 categories.
+- Existing `validateCast` smoke suite unchanged.
 
 #### CP6 — Position-based loot anchors (landed)
 
@@ -255,7 +310,8 @@ Files added / modified:
 | **CP4** | ✅ Done | Status engine v2 — `StatusDef` gains `category` (one of 5), `dispellable`, `stacking` (`stack`/`refresh`/`ignore`), `gates` (cantCast / cantUseItems / randomTargeting / castTimeMult / manaCostMult). Canonical 12-status catalog: poison, mana-burn, bleed, silenced, rooted, slowed, confused, overclock, warded, phased, doom, marked. Per-player immunity store. cast.ts validation now reads gates from active defs (no hardcoded ids). Counter primitives: `cleanse`/`dispel`/`purify`/`removeStatus`/`applyImmunity`. `/status` chat command. Status ticker is now actually registered at boot (was a pre-existing bug). 22 new tests. |
 | **CP5** | ✅ Done | Item system + provenance — replaces `InventoryItem` with `Item` (cuid, defId, ownerAuth, charges, quality) + signed `ItemTransfer` log. HMAC-SHA256 over `(itemId, fromAuth, toAuth, reason, at)` keyed on `ITEM_HMAC_SECRET`. ItemDef registry mirrors SpellDef; items reuse spell effect primitives via an optional-`spell` CastContext. New `restoreMana` effect. `useItem` runs effects then writes a CONSUME transfer. `drink`/`craft`/`inv`/kill-drop all migrated. 17 new tests. |
 | **CP6** | ✅ Done | Position-based loot — five fixed anchors on the freestyle map. Drop chance = `dropBaseRate * min(1, dropLevel / max(playerLevel, 1))`, rolled independently per item in registry order. New `potion-rainbow` (grants `(2L+1)*5` XP, drop peak at L1 / 95%, ~0.1% at L1000). Anchor reserved synchronously before async DB work; respawn via setTimeout. Visual yellow target zones pulse via the unified tick loop. 18 new tests. |
-| CP7 | ⬜ Next | TBD — candidates: spell-family content sprint (~15 new spells through the existing effect primitives), or `PositionLog` Prisma model + sampled position storage to unblock the Phase 3 replay viewer. |
+| **CP7** | ✅ Done | First content sprint — 15 new declarative spell defs across 9 categories using only existing effect primitives. `restoreMana` gains a `{ toCaster }` option so drain spells (`mana-leech`) can compose with `applyStatus`. `/spells` now groups by category with headers and accepts an optional `/spells <category>` filter. Catalog: 19 spells total spanning 13/17 categories. 5 new tests. |
+| CP8 | ⬜ Next | TBD — candidates: `PositionLog` Prisma model (unblocks Phase 3 replay viewer), `LootDrop` telemetry for data-driven anchor balancing, or AoE `applyStatus` consumers (chained CC spells against multiple targets, requires bot-on-grid wiring for testing). |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -273,7 +329,8 @@ Files added / modified:
 
 - 7 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
-- 156 unit tests across 16 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, **loot drop-table + anchor proximity/respawn**
+- 19 live spell defs across 13 categories; counter-spells in two flavours (`ward` negate, `reflect-shield` reflect)
+- 161 unit tests across 16 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -281,18 +338,22 @@ Files added / modified:
 
 ## Pending — Phase 2 detail
 
-### CP7 — TBD (candidates)
+### CP8 — TBD (candidates)
 
-- **Spell-family content sprint.** ~15 declarative spell defs across the
-  17 categories using existing effect primitives. Stress-tests the
-  primitive library; surfaces gaps.
 - **`PositionLog` model.** Sampled per-tick positions to disk, gated on a
   sampling rate (e.g. every 5th tick). Unblocks the Phase 3 replay viewer
   and feeds anchor-rebalance analytics ("which anchors actually get
   visited?").
-- **Anchor tuning telemetry.** `LootDrop` log row per pickup so we can
-  query drop-rate vs. player-level distributions and tune `dropLevel` /
+- **`LootDrop` telemetry.** Log row per anchor pickup so we can query
+  drop-rate vs. player-level distributions and tune `dropLevel` /
   `dropBaseRate` from data, not gut feel.
+- **AoE applyStatus + bot-on-grid wiring.** session.ts only listens for
+  `PLAYER_ENTERED_GRID`, not `PLAYER_AI_ENTERED`. Routing bots into
+  `onGrid` would let chained CC AoEs land on bot targets in dev play.
+- **Second content sprint.** Push toward 30 spells; first templates of
+  the family pattern (~50 parametric families × ~40 variants is the
+  roadmap's path to 2000 spells, but a single family seed would prove
+  the pipeline).
 
 ---
 
@@ -352,7 +413,7 @@ cd /Users/aaditya/Desktop/Work/neonquest/hq
 
 # State check
 git log --oneline                 # last commit
-npm test                          # expect 156 passing
+npm test                          # expect 161 passing
 docker compose ps                 # is anything still running?
 
 # Read in order of priority
@@ -360,11 +421,11 @@ cat PROGRESS.md                   # this file — what & next
 cat STATUS.md                     # how the code/runtime is structured
 cat neonquest_roadmap.md          # why the design is shaped this way
 
-# Resume by deciding CP7
+# Resume by deciding CP8
 # (see "Pending — Phase 2 detail" for the candidate set)
 ```
 
-After CP7 lands, update this file's "Done" section, move CP7's "Pending" entry above the line, and pick the next pending CP.
+After CP8 lands, update this file's "Done" section, move CP8's "Pending" entry above the line, and pick the next pending CP.
 
 ---
 

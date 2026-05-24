@@ -11,10 +11,20 @@ import { ok } from "../../../armagetron/colors.js";
 import { log } from "../../../log.js";
 import type { EffectFn } from "../types.js";
 
+export interface RestoreManaOpts {
+  /** Apply to the caster instead of the resolved target. Used by drain
+   *  spells (target is the enemy; caster gains the mana). */
+  toCaster?: boolean;
+}
+
 export const restoreMana =
-  (value: number): EffectFn =>
+  (value: number, opts: RestoreManaOpts = {}): EffectFn =>
   async (ctx) => {
-    const recipient = ctx.target.kind === "single" ? ctx.target.player : ctx.caster;
+    const recipient = opts.toCaster
+      ? ctx.caster
+      : ctx.target.kind === "single"
+        ? ctx.target.player
+        : ctx.caster;
     try {
       const p = await getPlayer(recipient);
       if (!p) return;
