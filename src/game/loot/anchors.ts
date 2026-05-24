@@ -11,7 +11,7 @@
 // anchor is in cooldown we stop refreshing the visual; the in-flight zone
 // finishes its shrink and the spot looks empty.
 
-import { createItem, getPlayer } from "../../db/repo.js";
+import { createItem, getPlayer, logLootDrop } from "../../db/repo.js";
 import { sayTo, emit } from "../../armagetron/commands.js";
 import { loot, info } from "../../armagetron/colors.js";
 import { register } from "../../runtime/tick.js";
@@ -101,14 +101,30 @@ async function triggerPickup(name: string, anchor: LootAnchor): Promise<void> {
   const player = await getPlayer(name);
   if (!player) return;
   const def = rollLoot(player.level);
+  let createdQuality: number | null = null;
   if (def) {
-    await createItem({ defId: def.id, ownerAuth: name });
+    const item = await createItem({ defId: def.id, ownerAuth: name });
+    createdQuality = item.quality;
     sayTo(name, loot(`Loot: ${def.name}.`));
     log.info("loot drop", { player: name, anchor: anchor.id, def: def.id, level: player.level });
   } else {
     sayTo(name, info("The anchor was empty."));
     log.debug("loot empty", { player: name, anchor: anchor.id, level: player.level });
   }
+  // CP9: telemetry — fire-and-forget; the loot path must not fail on a
+  // telemetry write outage. Both successful and empty rolls land so the
+  // drop-rate denominator stays accurate.
+  logLootDrop({
+    playerAuth: name,
+    playerLevel: player.level,
+    anchorId: anchor.id,
+    anchorX: anchor.x,
+    anchorY: anchor.y,
+    defId: def?.id ?? null,
+    quality: createdQuality,
+  }).catch((err: unknown) => {
+    log.error("loot-drop log write failed", { player: name, anchor: anchor.id, err: String(err) });
+  });
 }
 
 function emitVisual(anchor: LootAnchor): void {

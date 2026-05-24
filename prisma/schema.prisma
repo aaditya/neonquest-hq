@@ -126,6 +126,38 @@ model Session {
   @@index([playerAuth])
 }
 
+// CP9: per-pickup loot telemetry. One row per anchor pickup attempt
+// regardless of outcome — empty rolls (`defId = null`) are exactly the
+// signal we need to validate the decay curve at high player levels.
+//
+// Queries this is designed to answer:
+//   - drop rate by player level (GROUP BY playerLevel, COUNT(defId) / COUNT(*))
+//   - per-item drop incidence (WHERE defId = ? GROUP BY playerLevel)
+//   - per-anchor visit rate / contention (GROUP BY anchorId)
+//
+// No FK to Player — bots can trip anchors too (eventually), same
+// precedent as CombatLog / PositionLog.
+model LootDrop {
+  id          BigInt   @id @default(autoincrement())
+  at          DateTime @default(now())
+  playerAuth  String
+  /// Level snapshot at pickup time — analytics need this even after the
+  /// player levels up; joining Player.level later would be wrong.
+  playerLevel Int
+  anchorId    String
+  anchorX     Float
+  anchorY     Float
+  /// Null when the roll returned nothing (the anchor was "empty" for
+  /// this player at this level). Plain text — no FK; ItemDef is in code.
+  defId       String?
+  /// Quality of the created Item; null for empty rolls. Mirrors Item.quality.
+  quality     Int?
+
+  @@index([at])
+  @@index([playerAuth])
+  @@index([defId])
+}
+
 // CP8: sampled position log. Drives the Phase 3 replay viewer and the
 // "which anchors actually get visited?" rebalance question. High write
 // volume — `playerAuth` is plain text (matching CombatLog) so bot positions

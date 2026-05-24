@@ -11,6 +11,15 @@ type FakePlayer = { authName: string; level: number; mana: number; manaMax: numb
 
 const players = new Map<string, FakePlayer>();
 const createdItems: Array<{ defId: string; ownerAuth: string | null }> = [];
+const lootDrops: Array<{
+  playerAuth: string;
+  playerLevel: number;
+  anchorId: string;
+  anchorX: number;
+  anchorY: number;
+  defId: string | null;
+  quality: number | null;
+}> = [];
 
 vi.mock("../src/db/client.js", () => ({
   prisma: {
@@ -26,6 +35,9 @@ vi.mock("../src/db/repo.js", () => ({
   createItem: vi.fn(async (opts: { defId: string; ownerAuth: string | null }) => {
     createdItems.push({ defId: opts.defId, ownerAuth: opts.ownerAuth });
     return { id: "ck-mock", defId: opts.defId, ownerAuth: opts.ownerAuth, charges: null, quality: 1, createdAt: new Date() };
+  }),
+  logLootDrop: vi.fn(async (entry: typeof lootDrops[number]) => {
+    lootDrops.push(entry);
   }),
 }));
 
@@ -50,6 +62,7 @@ describe("loot anchors", () => {
     vi.useFakeTimers();
     players.clear();
     createdItems.length = 0;
+    lootDrops.length = 0;
     active.clear();
     resetAnchors();
     stdoutSpy = silentStdout();
@@ -140,5 +153,58 @@ describe("loot anchors", () => {
     onPosition("bob", a.x, a.y);
     await flushAsync();
     expect(createdItems.length).toBe(created1);
+  });
+
+  it("writes one LootDrop row per pickup with the player's level + anchor metadata", async () => {
+    active.add("alice");
+    players.set("alice", { authName: "alice", level: 42, mana: 0, manaMax: 100 });
+    const a = listAnchors()[0]!;
+    onPosition("alice", a.x, a.y);
+    await flushAsync();
+    expect(lootDrops).toHaveLength(1);
+    const row = lootDrops[0]!;
+    expect(row.playerAuth).toBe("alice");
+    expect(row.playerLevel).toBe(42);
+    expect(row.anchorId).toBe(a.id);
+    expect(row.anchorX).toBe(a.x);
+    expect(row.anchorY).toBe(a.y);
+    // Whether defId is null depends on the roll; both shapes are valid.
+    if (row.defId === null) {
+      expect(row.quality).toBeNull();
+    } else {
+      expect(typeof row.defId).toBe("string");
+      expect(row.quality).toBe(1);
+    }
+  });
+
+  it("logs an empty drop (defId=null) when rollLoot returns nothing", async () => {
+    active.add("alice");
+    // L1000 player → rainbow ~0.1%, red ~0.25%, brown ~0.6% → ~99% empty.
+    // Loop a few times; we expect at least one empty roll quickly.
+    players.set("alice", { authName: "alice", level: 1000, mana: 0, manaMax: 100 });
+    let emptyRows = 0;
+    // Reset between iterations so anchor cooldown doesn't block us.
+    for (let i = 0; i < 50 && emptyRows === 0; i++) {
+      resetAnchors();
+      lootDrops.length = 0;
+      const a = listAnchors()[0]!;
+      onPosition("alice", a.x, a.y);
+      await flushAsync();
+      if (lootDrops[0]?.defId === null) emptyRows++;
+    }
+    expect(emptyRows).toBeGreaterThan(0);
+    const empty = lootDrops.find((r) => r.defId === null)!;
+    expect(empty.defId).toBeNull();
+    expect(empty.quality).toBeNull();
+    expect(empty.playerLevel).toBe(1000);
+  });
+
+  it("a non-existent Player produces no LootDrop row", async () => {
+    active.add("alice");
+    // No players.set — getPlayer returns null
+    const a = listAnchors()[0]!;
+    onPosition("alice", a.x, a.y);
+    await flushAsync();
+    expect(lootDrops).toHaveLength(0);
   });
 });

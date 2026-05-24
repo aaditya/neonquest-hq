@@ -243,3 +243,33 @@ export async function logCast(entry: CombatLogEntry): Promise<void> {
     },
   });
 }
+
+export interface LootDropEntry {
+  playerAuth: string;
+  playerLevel: number;
+  anchorId: string;
+  anchorX: number;
+  anchorY: number;
+  /** Null for empty rolls (anchor returned nothing for this player). */
+  defId: string | null;
+  /** Item.quality of the created item; null when defId is null. */
+  quality: number | null;
+}
+
+/**
+ * Append a row to LootDrop. Always write — empty rolls are exactly the
+ * signal we need to validate the decay curve at high player levels.
+ */
+export async function logLootDrop(entry: LootDropEntry): Promise<void> {
+  await prisma.lootDrop.create({
+    data: {
+      playerAuth: entry.playerAuth,
+      playerLevel: entry.playerLevel,
+      anchorId: entry.anchorId,
+      anchorX: entry.anchorX,
+      anchorY: entry.anchorY,
+      defId: entry.defId,
+      quality: entry.quality,
+    },
+  });
+}
