@@ -30,4 +30,22 @@ export interface ItemDef {
   defaultCharges?: number;
   /** Effects run when the item is used. Order matters. */
   effects: EffectFn[];
+  /**
+   * Loot-drop tuning (CP6). Both must be present for an item to roll from
+   * a loot anchor; absent → not droppable.
+   *
+   *   dropLevel    — player level at/below which this item drops at peak
+   *                  rate. Above it, chance decays linearly with level.
+   *   dropBaseRate — peak per-pickup chance (0..1) when the player is at
+   *                  or below dropLevel.
+   *
+   * Effective chance per pickup:
+   *   chance = dropBaseRate * min(1, dropLevel / max(playerLevel, 1))
+   *
+   * Items are rolled independently in registry order — the first roll
+   * that hits wins. Earlier items get priority on overlap, so put the
+   * most exciting drops first.
+   */
+  dropLevel?: number;
+  dropBaseRate?: number;
 }

@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP5. 138 unit tests passing. Ready to begin CP6 (position-based loot anchors).
+**Where we are right now**: Phase 2 complete through CP6. 156 unit tests passing. Ready to begin CP7 (next checkpoint TBD).
 
 ---
 
@@ -43,6 +43,76 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP6 — Position-based loot anchors (landed)
+
+Loot is now picked up off the floor, not handed out for kills. Five fixed
+anchors on the freestyle map; players walk through one and roll a single
+item out of the ItemDef registry. Rate scales by `dropLevel`: items
+designed for low-level players become rare for high-level players.
+
+Drop math (`src/game/loot/drop-table.ts`):
+
+- Each ItemDef gains optional `dropLevel` + `dropBaseRate`. Without both,
+  the item is not droppable from anchors.
+- Per-pickup chance: `dropBaseRate * min(1, dropLevel / max(playerLevel, 1))`.
+- Items are rolled INDEPENDENTLY in registry order — first hit wins. This
+  prioritises rare items on overlap and naturally tapers everything at
+  high levels.
+- Worked example: at L1 the rainbow potion fires at 95%; at L1000 the same
+  potion fires at 0.095% (validated statistically + via direct chance
+  assertions in `tests/loot-drop-table.test.ts`).
+
+New item — `potion-rainbow` (`src/game/items/defs/potion-rainbow.ts`):
+
+- Effect: `grantLevelXp()` — awards XP equivalent to one level at the
+  consumer's current level (`xpForLevel(L+1) - xpForLevel(L) = (2L+1)*5`).
+  May or may not cause a level-up depending on the recipient's progress —
+  by design, so timing doesn't dominate the potion's value.
+- Drop tuning: `dropLevel: 1`, `dropBaseRate: 0.95`. Built for new players.
+- `/drink rainbow` routes through the existing `useItem` flow.
+- New `XpReason.POTION_RAINBOW` enum value + migration
+  `20260524072800_xpreason_rainbow`.
+
+Existing item drops backfilled:
+
+- `potion-red`: `dropLevel: 5`, `dropBaseRate: 0.5` — common early-game loot.
+- `potion-brown`: `dropLevel: 20`, `dropBaseRate: 0.3` — mid-tier mobility tool.
+
+Anchors (`src/game/loot/anchors.ts`):
+
+- Hardcoded `LootAnchor[]` for the freestyle map: four quadrant anchors
+  (radius 8, 30s respawn) + one centre anchor (radius 6, 60s respawn).
+- Per-anchor `available` flag + `respawnTimers` map. On pickup the anchor
+  is reserved *synchronously* before the async DB roll, so a burst of
+  GRIDPOS events for the same player can't double-pick.
+- `onPosition(name, x, y)` is called from `session.setPosition` on every
+  `PLAYER_GRIDPOS` event. Fire-and-forget; errors caught locally.
+- Pickup flow: reserve → schedule respawn timer → load Player → `rollLoot`
+  → `createItem` (+ signed CRAFT transfer from CP5) → `sayTo` with the
+  loot color. If the roll returns null the anchor still cools down — the
+  attempt counts.
+- Visual: `registerLootTicker` re-emits a yellow `target` zone every 4s
+  for each available anchor, with shrink rate matched to the refresh
+  cadence so the marker pulses smoothly. Anchors in cooldown stop
+  refreshing; the in-flight zone shrinks out and the spot looks empty.
+
+Wiring:
+
+- `src/index.ts` boot calls `registerLootTicker()` alongside mana / status
+  tickers.
+- `src/game/session.ts` `setPosition` delegates to `lootOnPosition(...)`
+  after recording the position.
+
+Tests:
+
+- `tests/loot-drop-table.test.ts` (11 tests) — `dropChances` shape and
+  scaling at L1/L20/L1000; `rollLoot` deterministic-sequence behaviour;
+  statistical drop-rate checks for the rainbow potion at L1 and L1000.
+- `tests/loot-anchors.test.ts` (7 tests) — anchor catalog; non-active
+  player ignored; positions outside any radius are no-ops; synchronous
+  reservation before async work; respawn timer boundary; double-pickup
+  prevention when a second player enters during cooldown.
 
 #### CP5 — Item system + provenance (landed)
 
@@ -184,7 +254,8 @@ Files added / modified:
 | **CP3** | ✅ Done | Cast/counter pipeline rewrite — two-phase machine (validate → cast window → resolve). `src/game/spells/active-casts.ts` tracks in-flight casts; `effects/counter.ts` intercepts by category with proportional mana cost (0.7× incoming). `ward-of-still-air` seed counter spell. Status gates wired (silenced rejects, weakened raises mana cost, confused re-rolls target at resolve). Existing 3 spells now use `castTime(level)` from scaling. CombatLog enum gains `INTERRUPTED` and `REFLECTED`. 14 new tests. |
 | **CP4** | ✅ Done | Status engine v2 — `StatusDef` gains `category` (one of 5), `dispellable`, `stacking` (`stack`/`refresh`/`ignore`), `gates` (cantCast / cantUseItems / randomTargeting / castTimeMult / manaCostMult). Canonical 12-status catalog: poison, mana-burn, bleed, silenced, rooted, slowed, confused, overclock, warded, phased, doom, marked. Per-player immunity store. cast.ts validation now reads gates from active defs (no hardcoded ids). Counter primitives: `cleanse`/`dispel`/`purify`/`removeStatus`/`applyImmunity`. `/status` chat command. Status ticker is now actually registered at boot (was a pre-existing bug). 22 new tests. |
 | **CP5** | ✅ Done | Item system + provenance — replaces `InventoryItem` with `Item` (cuid, defId, ownerAuth, charges, quality) + signed `ItemTransfer` log. HMAC-SHA256 over `(itemId, fromAuth, toAuth, reason, at)` keyed on `ITEM_HMAC_SECRET`. ItemDef registry mirrors SpellDef; items reuse spell effect primitives via an optional-`spell` CastContext. New `restoreMana` effect. `useItem` runs effects then writes a CONSUME transfer. `drink`/`craft`/`inv`/kill-drop all migrated. 17 new tests. |
-| CP6 | ⬜ Next | Position-based loot — loot anchors per map, proximity drops on `PLAYER_GRIDPOS`, quality scales with player level + anchor tier. |
+| **CP6** | ✅ Done | Position-based loot — five fixed anchors on the freestyle map. Drop chance = `dropBaseRate * min(1, dropLevel / max(playerLevel, 1))`, rolled independently per item in registry order. New `potion-rainbow` (grants `(2L+1)*5` XP, drop peak at L1 / 95%, ~0.1% at L1000). Anchor reserved synchronously before async DB work; respawn via setTimeout. Visual yellow target zones pulse via the unified tick loop. 18 new tests. |
+| CP7 | ⬜ Next | TBD — candidates: spell-family content sprint (~15 new spells through the existing effect primitives), or `PositionLog` Prisma model + sampled position storage to unblock the Phase 3 replay viewer. |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -200,9 +271,9 @@ Files added / modified:
 
 ### Infrastructure
 
-- 6 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`
+- 7 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
-- 138 unit tests across 14 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, **HMAC transfer signing + useItem flow**
+- 156 unit tests across 16 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, **loot drop-table + anchor proximity/respawn**
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -210,19 +281,18 @@ Files added / modified:
 
 ## Pending — Phase 2 detail
 
-### CP6 — Position-based loot (next)
+### CP7 — TBD (candidates)
 
-- Prisma models: `Item`, `ItemTransfer` (with HMAC signature on each transfer)
-- `ItemDef` registry mirroring spell defs; items reuse spell effect primitives
-- Replaces current `InventoryItem` model
-- Migration from existing potions to new `Item` rows
-
-### CP6 — Position-based loot
-
-- Loot anchor data per map (initial: hard-coded for the freestyle map)
-- Anchor proximity check on every `PLAYER_GRIDPOS` event
-- Quality function: `f(player.level, anchor.tier, random)` → item kind + rarity
-- Single-pickup or respawning anchors
+- **Spell-family content sprint.** ~15 declarative spell defs across the
+  17 categories using existing effect primitives. Stress-tests the
+  primitive library; surfaces gaps.
+- **`PositionLog` model.** Sampled per-tick positions to disk, gated on a
+  sampling rate (e.g. every 5th tick). Unblocks the Phase 3 replay viewer
+  and feeds anchor-rebalance analytics ("which anchors actually get
+  visited?").
+- **Anchor tuning telemetry.** `LootDrop` log row per pickup so we can
+  query drop-rate vs. player-level distributions and tune `dropLevel` /
+  `dropBaseRate` from data, not gut feel.
 
 ---
 
@@ -282,7 +352,7 @@ cd /Users/aaditya/Desktop/Work/neonquest/hq
 
 # State check
 git log --oneline                 # last commit
-npm test                          # expect 85 passing
+npm test                          # expect 156 passing
 docker compose ps                 # is anything still running?
 
 # Read in order of priority
@@ -290,11 +360,11 @@ cat PROGRESS.md                   # this file — what & next
 cat STATUS.md                     # how the code/runtime is structured
 cat neonquest_roadmap.md          # why the design is shaped this way
 
-# Resume by starting CP3
-# (cast/counter pipeline rewrite — see "CP3" section above)
+# Resume by deciding CP7
+# (see "Pending — Phase 2 detail" for the candidate set)
 ```
 
-After CP3 lands, update this file's "Done" section, move CP3's "Pending" entry above the line, and pick the next pending CP.
+After CP7 lands, update this file's "Done" section, move CP7's "Pending" entry above the line, and pick the next pending CP.
 
 ---
 

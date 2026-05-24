@@ -16,6 +16,7 @@ import { brand, info, stat } from "../armagetron/colors.js";
 import { removeAll as removeAllStatuses } from "./status/apply.js";
 import { clearAll as clearAllImmunities } from "./status/immunity.js";
 import { clearAllTurbos } from "./spells/defs/turbo.js";
+import { onPosition as lootOnPosition } from "./loot/anchors.js";
 import { log } from "../log.js";
 
 export const active = new Set<string>();
@@ -39,6 +40,9 @@ export function setPosition(name: string, x: number, y: number): void {
     firstPositionLogged.add(name);
     log.info("first position", { name, x, y });
   }
+  // CP6: loot anchors trigger on PLAYER_GRIDPOS proximity. Fire-and-forget;
+  // anchors.ts captures errors and reserves the anchor before async work.
+  lootOnPosition(name, x, y);
 }
 
 export function getPosition(name: string): Position | undefined {

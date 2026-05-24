@@ -10,4 +10,6 @@ export const potionBrown: ItemDef = {
   name: "brown potion",
   display: "Overclock surge — speed boost for 30 seconds.",
   effects: [applyStatus("overclock", { toCaster: true })],
+  dropLevel: 20,
+  dropBaseRate: 0.3,
 };

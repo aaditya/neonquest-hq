@@ -12,4 +12,6 @@ export const potionRed: ItemDef = {
   // the restore is flat; once items pick up player-derived quality scaling
   // we'll switch to a fraction-of-manaMax effect.
   effects: [restoreMana(50)],
+  dropLevel: 5,
+  dropBaseRate: 0.5,
 };

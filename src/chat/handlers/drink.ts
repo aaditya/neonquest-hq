@@ -13,13 +13,14 @@ function defIdFor(token: string): string | null {
   const t = token.toLowerCase();
   if (t === "red") return "potion-red";
   if (t === "brown") return "potion-brown";
+  if (t === "rainbow") return "potion-rainbow";
   return null;
 }
 
 export async function handleDrink(name: string, args: string[]): Promise<void> {
   const token = args[0];
   if (!token) {
-    sayTo(name, err("Usage: /drink <red|brown>"));
+    sayTo(name, err("Usage: /drink <red|brown|rainbow>"));
     return;
   }
   const defId = defIdFor(token);

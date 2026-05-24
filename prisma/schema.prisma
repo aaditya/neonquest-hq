@@ -22,6 +22,7 @@ enum XpReason {
   SUICIDE
   TEAMKILL
   POTION_BROWN
+  POTION_RAINBOW
 }
 
 enum CastResult {

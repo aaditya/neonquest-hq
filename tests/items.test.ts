@@ -54,9 +54,9 @@ function silentStdout() {
 }
 
 describe("item registry", () => {
-  it("includes the two consumables", () => {
+  it("includes the canonical consumables (red, brown, rainbow)", () => {
     const ids = listItems().map((d) => d.id).sort();
-    expect(ids).toEqual(["potion-brown", "potion-red"]);
+    expect(ids).toEqual(["potion-brown", "potion-rainbow", "potion-red"]);
   });
 
   it("every def declares an effects array and a kind", () => {
