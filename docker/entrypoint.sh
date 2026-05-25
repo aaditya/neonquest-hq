@@ -33,6 +33,7 @@ ENV_FILE=/app/server/server/scripts/.nq_env
 {
     echo "export DATABASE_URL=\"${DATABASE_URL}\""
     echo "export LOG_LEVEL=\"${LOG_LEVEL:-info}\""
+    echo "export NQ_PROBE_COMMANDS=\"${NQ_PROBE_COMMANDS:-0}\""
 } > "$ENV_FILE"
 chmod 644 "$ENV_FILE"
 echo "[nq] Wrote runtime env to $ENV_FILE" >&2

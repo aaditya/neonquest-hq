@@ -34,16 +34,16 @@ export type Command =
   | { kind: "INCLUDE"; path: string }
   | { kind: "CYCLE_SPEED"; value: number }
   | { kind: "CYCLE_RUBBER"; value: number }
-  // Per-player physics overrides. Syntax is speculative — Armagetron's
-  // documented `<COMMAND> <player> <value>` pattern (verified for KILL) is
-  // assumed. If the engine rejects these we'll see "Command FOO unknown" in
-  // docker logs and switch to zone-mediated effects.
+  // Per-player physics overrides. CP17 probe (2026-05-25) confirmed:
+  // codefossa/armagetronad 0.2.9_alpha REJECTS the per-player syntax for
+  // every CYCLE_* command with "Input error reading CYCLE_X: invalid
+  // format." Only the global `CYCLE_X <value>` form is accepted. These
+  // kinds are kept in the union for the eventual rewrite path — every
+  // call site is a known no-op until zone-mediation replaces them.
+  // See docs/engine-surface.md § "CP17 probe verdicts".
   | { kind: "CYCLE_SPEED_PLAYER"; player: string; value: number }
   | { kind: "CYCLE_RUBBER_PLAYER"; player: string; value: number }
   | { kind: "CYCLE_DELAY_PLAYER"; player: string; value: number }
-  // Per-player brake override. Negative values flip brake polarity so the
-  // brake button accelerates instead of decelerates — that's the engine
-  // behaviour `/turbo` relies on.
   | { kind: "CYCLE_BRAKE_PLAYER"; player: string; value: number }
   | { kind: "RAW"; line: string }
   | {

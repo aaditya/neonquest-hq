@@ -19,6 +19,9 @@ services:
       # into LADDERLOG_WRITE_ALL and have our script dump every raw line to
       # logs/ladderlog-raw.log for analysis.
       NQ_PROBE: ${NQ_PROBE:-0}
+      # CP17 engine command probe. Set NQ_PROBE_COMMANDS=1 to fire the
+      # speculative-command catalog once at boot. See src/diag/probe.ts.
+      NQ_PROBE_COMMANDS: ${NQ_PROBE_COMMANDS:-0}
       UID: 1000
       GID: 1000
     ports:

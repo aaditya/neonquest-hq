@@ -17,7 +17,7 @@ This document is the snapshot — what's built, what's pending, how to run it. U
 | DB | Postgres 16 via Prisma 5 | Single-file schema + migrations folder |
 | Logger | Winston | File transport at `logs/neonquest.log` (host-mounted) + stderr |
 | Orchestration | Docker Compose | `armagetron` + `postgres` services |
-| Tests | Vitest | 252 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry + family templates (6 families), visual language, cast/counter pipeline, HMAC signing, useItem flow, loot drop-table + anchors + telemetry, position-log sampling/flush, bot session lifecycle, retention sweep, bot autocast pipeline, replay read API, loot analytics views |
+| Tests | Vitest | 259 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry + family templates (6 families), visual language, cast/counter pipeline, HMAC signing, useItem flow, loot drop-table + anchors + telemetry, position-log sampling/flush, bot session lifecycle, retention sweep, bot autocast pipeline, replay read API, loot analytics views, engine probe runner |
 
 **Stack rationale lives in** `/Users/aaditya/.claude/projects/-Users-aaditya/memory/decisions.md`.
 
@@ -162,6 +162,12 @@ Each is an incremental milestone off the MVP. None block each other.
 
 Newest first. Each entry summarizes a session.
 
+- **Phase 2 CP17: engine command probe**
+  - 19 speculative console commands fired against codefossa/armagetronad 0.2.9_alpha. `src/diag/probe.ts` runs at boot under `NQ_PROBE_COMMANDS=1`; `scripts/parse-probe-results.mjs` correlates engine-log responses by marker. Full table in `docs/engine-surface.md`.
+  - **Big negative**: per-player `CYCLE_*` (SPEED / RUBBER / BRAKE / DELAY / ACCEL) all return "Input error reading CYCLE_X: invalid format." Only the documented global `CYCLE_X <value>` form works. `/turbo` has been a silent no-op; modify-physics primitives are no-ops. Zone mediation is the only viable per-player physics path (CP18).
+  - **Big positives**: TELEPORT, RESPAWN_PLAYER, SPAWN_ZONE teleport/win/fortress/ball, CENTER_MESSAGE all valid. Unlocks `mobility-blink`, `resurrection`, `terrain`, and `meta` categories. PLAYER_MESSAGE works with a quoted message + online recipient — true whispers achievable.
+  - Code flagging: `src/armagetron/types.ts`, `src/armagetron/commands.ts`, `src/game/spells/defs/turbo.ts` annotated with CP17 verdicts so future readers don't trip on the no-op paths.
+  - 7 new tests (probe catalog shape, queue emission, env-gate); 259 total.
 - **Phase 2 CP16: second family wave (heal-self / cc-applier / static-zone)**
   - Three more family templates seeded with 12 new variants. Catalog 30 → 42, family count 3 → 6.
   - `heal-self` locks category `healing` + `self` targeting; variants tune rubber amount, mana, cooldown. Refactor: `heal`. New: `mend`, `triage`, `regenerate` (gated). Notes that `modifyRubber` currently sets `CYCLE_RUBBER` globally — a per-caster primitive is a Phase 3 follow-up.

@@ -28,6 +28,7 @@ import { registerPositionLogFlusher, flush as flushPositionLog } from "./game/po
 import { registerRetentionSweeper } from "./game/retention/index.js";
 import { registerBotAutocaster } from "./game/bot-autocaster/index.js";
 import { registerLootAnalyticsRefresh } from "./game/loot-analytics/index.js";
+import { maybeRunProbeAtBoot } from "./diag/probe.js";
 import { start as startTick, stop as stopTick } from "./runtime/tick.js";
 import { registerQueueFlusher } from "./armagetron/queue.js";
 
@@ -106,6 +107,11 @@ async function main(): Promise<void> {
   registerBotAutocaster();
   registerLootAnalyticsRefresh();
   startTick();
+
+  // CP17 engine probe. Gated on NQ_PROBE_COMMANDS=1 so production never
+  // emits the speculative command set. Fires once at boot via the
+  // command queue; results land in `docker compose logs armagetron`.
+  maybeRunProbeAtBoot();
 
   // Phase 0 probe: capture every raw ladderlog line to a sibling log file
   // when LOG_LEVEL=debug or NQ_PROBE=1. Lets us see exactly what events the

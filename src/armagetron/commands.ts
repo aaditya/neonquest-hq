@@ -78,6 +78,11 @@ export function emit(cmd: Command, opts: EmitOpts = {}): void {
     case "CYCLE_RUBBER":
       emitLine(`CYCLE_RUBBER ${cmd.value}`, priority);
       return;
+    // CP17: all four per-player CYCLE_* serializations emit lines that the
+    // engine rejects with "Input error reading CYCLE_X: invalid format."
+    // The lines still go through the queue (the engine just no-ops them)
+    // so existing code keeps compiling; the real fix is zone-mediated
+    // effects (CP18+). See docs/engine-surface.md.
     case "CYCLE_SPEED_PLAYER":
       emitLine(`CYCLE_SPEED ${cmd.player} ${cmd.value}`, priority);
       return;

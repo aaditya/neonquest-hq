@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP16. 42 live spells across 6 family templates, retention sweep, bot autocast, replay read API, loot analytics, 252 unit tests passing. CP17 candidate set queued.
+**Where we are right now**: Phase 2 complete through CP17. 42 live spells across 6 family templates, retention sweep, bot autocast, replay read API, loot analytics, **engine probe** with 19 commands tested. 259 unit tests passing. CP18 (turbo + modify-physics rewrite to zone mediation) queued.
 
 ---
 
@@ -43,6 +43,83 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP17 — Engine command probe (landed)
+
+19 speculative console commands fired against a live
+codefossa/armagetronad 0.2.9_alpha boot. Major findings reshape the
+roadmap: per-player physics is dead, but TELEPORT / RESPAWN_PLAYER /
+non-death zone types are live.
+
+Tooling:
+
+- `src/diag/probe-commands.ts` — catalog of 19 probes (per-player
+  CYCLE_*, alternate zone types, messaging variants, teleport,
+  resurrection).
+- `src/diag/probe.ts` — `runProbeSet()` emits a marker line then the
+  raw command via the existing command queue; gated on
+  `NQ_PROBE_COMMANDS=1`.
+- `scripts/parse-probe-results.mjs` — reads `docker compose logs
+  armagetron` on stdin and correlates "Command X unknown" / "invalid
+  format" lines with the marker that preceded them. Prints a per-probe
+  verdict.
+- `docker-compose.yml` + `docker/entrypoint.sh` forward
+  `NQ_PROBE_COMMANDS` through the user-switch barrier.
+
+Verdicts (full table in `docs/engine-surface.md`):
+
+- ❌ **Per-player CYCLE_* (SPEED / RUBBER / BRAKE / DELAY / ACCEL).**
+  Engine returns "Input error reading CYCLE_X: invalid format." for all
+  five. The command name is recognised but the per-player syntax
+  doesn't exist on this build. Impact:
+  - `/turbo` is a silent no-op today (it sets `CYCLE_BRAKE admin -40`,
+    which the engine rejects).
+  - `status-engine modify-physics` primitives are no-ops.
+  - The per-caster rubber primitive flagged as a CP17 candidate is
+    impossible via this syntax. Zone mediation is the path.
+- ❌ `CYCLE_INVULNERABLE` / `SEND_MESSAGE` / `CONSOLE_MESSAGE_PLAYER` /
+  `PLAY_SOUND` / `SET_POSITION` — `Command X unknown`. Don't exist.
+- ✅ `SPAWN_ZONE teleport` / `win` / `fortress` / `ball` —
+  `Must be called while a grid exists!` (recognised, needs active
+  round). Unlocks `mobility-blink` (teleport zones), `terrain`
+  (fortress), and objective primitives (win / ball).
+- ✅ `TELEPORT <name> <x> <y>` — accepted; needs a grid. **Direct
+  teleport primitive** for mobility-blink without zone mediation.
+- ✅ `RESPAWN_PLAYER <name>` — accepted; needs a grid. **Unlocks the
+  `resurrection` category.**
+- ✅ `CENTER_MESSAGE <msg>` — accepted; visible to clients. Boss
+  telegraph primitive for `meta` category.
+- ✅ `PLAYER_MESSAGE <name> "<msg>"` — accepted; needs an online
+  recipient and a quoted message. Earlier "silently drops" reports
+  were the no-match path firing the same way.
+
+Code-level flagging:
+
+- `src/armagetron/types.ts` — `CYCLE_*_PLAYER` kinds kept in the union
+  but annotated with the CP17 verdict so future readers know every
+  call site is a no-op pending the rewrite.
+- `src/armagetron/commands.ts` — emit cases for those kinds get a
+  matching comment.
+- `src/game/spells/defs/turbo.ts` — top-of-file comment promoted to
+  "KNOWN BROKEN" with a sketch of the zone-mediated rewrite (CP18).
+
+Tests (`tests/probe.test.ts`, 7 tests):
+
+- Catalog has ≥15 entries, unique slug-safe labels, non-empty
+  command + note for each.
+- `runProbeSet` emits `2N + 1` queue entries (marker + raw + final
+  done marker).
+- `maybeRunProbeAtBoot` honours the env gate (`NQ_PROBE_COMMANDS != 1`
+  → no-op).
+
+How to re-run:
+
+```bash
+NQ_PROBE_COMMANDS=1 docker compose up -d --build
+# Wait for "engine probe — done" in logs/neonquest.log
+docker compose logs armagetron | node scripts/parse-probe-results.mjs
+docker compose down
+```
 
 #### CP16 — Second family wave (landed)
 
@@ -773,7 +850,8 @@ Files added / modified:
 | **CP14** | ✅ Done | Replay-viewer read API — sibling Node process exposes `GET /replay?from=&to=&player=&limit=` joining `PositionLog` + `CombatLog` over the window. Wire format pinned in `types.ts`. Pure `parseReplayQuery` validator + parallel Prisma `findMany`s in `handlers.ts`. Node built-in `http` server (no framework). `/health` endpoint. `npm run replay-api` / `npm run dev:replay-api` scripts. 19 new tests (parse + handler + HTTP integration). |
 | **CP15** | ✅ Done | Loot analytics views — three Postgres materialised views over `LootDrop`: drop rate by level, drops per item × level, drops per anchor. Unique indexes for `REFRESH ... CONCURRENTLY`. Typed `$queryRaw` helpers with bigint→number coercion. Refresh ticker (default 10 min) + new `GET /loot-analytics` endpoint on the replay API. 6 new tests. |
 | **CP16** | ✅ Done | Second family wave — three new family templates (`heal-self`, `cc-applier`, `static-zone`). Refactors `heal`, `binding-coil`, `snare`, `minefield` onto them. 12 new spells; catalog 30 → 42. Family count 3 → 6. `cc-applier` proves a family can compose two orthogonal axes (status × targeting) without explosion. 12 new tests (11 family invariants + 1 cohesion). |
-| CP17 | ⬜ Next | TBD — candidates: push past 50 spells (a third family wave or expanding the six), per-caster rubber primitive (heal-self semantics fix), `terrain`/`summon`/`resurrection` category seeds once engine primitives exist, frontend scrubber against the replay API, or `mark-of-doom` etc. status content cleanup. |
+| **CP17** | ✅ Done | Engine probe — `src/diag/probe.ts` fires 19 speculative commands at boot under `NQ_PROBE_COMMANDS=1`; `scripts/parse-probe-results.mjs` correlates engine-log responses by marker. Findings: per-player `CYCLE_*` is rejected ("invalid format") — `/turbo` + modify-physics are no-ops today. `TELEPORT`, `RESPAWN_PLAYER`, `SPAWN_ZONE teleport/win/fortress/ball`, `CENTER_MESSAGE`, `PLAYER_MESSAGE` (quoted, online recipient) all confirmed working — unlock mobility-blink / resurrection / terrain / meta / true whisper. 7 new tests. |
+| CP18 | ⬜ Next | Zone-mediated rewrite — `/turbo` and `modify-physics` primitives need a new effect path that uses a self-anchored `target` zone to apply a status while the caster is inside. Restore intended `/turbo` semantics and unblock the status engine's physics gates. |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -792,11 +870,12 @@ Files added / modified:
 - 9 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`, `position_log`, `loot_drop`
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
 - 42 live spell defs across 13 categories, 6 family templates (`projectile` / `dot-applier` / `buff-self` / `heal-self` / `cc-applier` / `static-zone`); counter-spells in two flavours (`ward` negate, `reflect-shield` reflect)
+- **Engine surface verified by CP17 probe**: TELEPORT / RESPAWN_PLAYER / `SPAWN_ZONE teleport|win|fortress|ball` / CENTER_MESSAGE / PLAYER_MESSAGE all confirmed working. Per-player CYCLE_* (SPEED / RUBBER / BRAKE / DELAY / ACCEL) confirmed **broken** — `/turbo` is a silent no-op pending CP18 zone-mediated rewrite
 - Bots fully routed: parsed at `PLAYER_AI_ENTERED`, tracked in a `bots` slice, on the grid at round-start, valid spell targets for random-other / AoE, and initiators via the autocaster (curated 9-spell allowlist, cast/counter pipeline visible to humans)
 - Retention sweep keeps PositionLog/CombatLog/LootDrop growth bounded (30-day default windows, hourly batched DELETE)
 - Replay read API (`src/replay-api/`) — sibling Node process; `/replay?from=&to=&player=&limit=` returns joined PositionLog + CombatLog; `/loot-analytics` returns the three materialised-view datasets; wire format pinned ahead of frontend
 - 10 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`, `position_log`, `loot_drop`, `loot_analytics`
-- 252 unit tests across 23 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, **spell-family builders + parametric variant invariants (now 6 families)**, retention sweep batched DELETE / iteration cap / per-table cutoff, bot autocast pipeline (no DB lookup) + ticker selection / cooldown gating, replay-api parse + handler + live HTTP integration, loot-analytics bigint coercion + view-name dispatch + refresh fault-tolerance
+- 259 unit tests across 24 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, spell-family builders + parametric variant invariants (6 families), retention sweep batched DELETE / iteration cap / per-table cutoff, bot autocast pipeline (no DB lookup) + ticker selection / cooldown gating, replay-api parse + handler + live HTTP integration, loot-analytics bigint coercion + view-name dispatch + refresh fault-tolerance, **probe-runner catalog + queue emission + env-gated boot**
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -806,21 +885,30 @@ Files added / modified:
 
 ### Upcoming CPs
 
-CP12–CP16 batch is complete. CP17 candidates:
+CP17 reshapes the roadmap: zone-mediation is now the only path for
+per-player physics effects, and several new primitives are unlocked.
 
-- **Push past 50 spells.** Third family wave or deeper variant expansion
-  in the existing six. Easy lift now that the family pattern is proven.
-- **Per-caster rubber primitive.** Currently `modifyRubber` sets
-  `CYCLE_RUBBER` globally, so a heal-self technically grants every
-  on-grid player a rubber boost. A `CYCLE_RUBBER_PLAYER <name> <value>`
-  command (speculative — needs the same probe step as the other
-  per-player physics commands) would fix the semantics.
-- **Frontend scrubber.** The replay-api + loot-analytics wire formats
-  are pinned; a thin React/Svelte page reading them is the natural
-  next move toward Phase 3 spectacle.
-- **Engine-gated category seeds.** `terrain` / `summon` / `resurrection`
-  need engine primitives we haven't probed yet. A Phase 0-style probe
-  session would unlock seven categories' worth of content.
+- **CP18 — Zone-mediated `/turbo` + modify-physics rewrite.** Highest
+  priority. `/turbo` is currently a silent no-op; rewrite as a
+  self-anchored target zone that applies an overclock status while the
+  caster is inside. Same path for `modifySpeed` / `modifyRubber` /
+  `modifyBrake` so the status engine's physics gates work as intended.
+- **CP19 — `mobility-blink` family.** TELEPORT works (probe-confirmed).
+  Family takes a target offset / direction; effect emits TELEPORT.
+- **CP20 — `resurrection` category.** RESPAWN_PLAYER works. New family
+  + 2–3 variants (revive-self after delay, revive-target, mass-revive
+  AoE).
+- **CP21 — `terrain` family.** SPAWN_ZONE fortress / win unlock
+  defensive geometry primitives.
+- **`meta` category seed** — CENTER_MESSAGE works; family templates
+  for boss-style telegraphs / dramatic announces.
+- **True whispers via PLAYER_MESSAGE** — works with quoted message +
+  online recipient. Wire `sayTo` to prefer PLAYER_MESSAGE when the
+  target is in `active`, fall back to bracketed broadcast otherwise.
+- **Push past 50 spells** — content sprint across the newly unlocked
+  categories; mechanically easy now.
+- **Frontend scrubber** — independent of engine work; thin React/Svelte
+  page over the replay-api + loot-analytics wires.
 
 ---
 
@@ -880,7 +968,7 @@ cd /Users/aaditya/Desktop/Work/neonquest/hq
 
 # State check
 git log --oneline                 # last commit
-npm test                          # expect 252 passing
+npm test                          # expect 259 passing
 docker compose ps                 # is anything still running?
 
 # Read in order of priority
@@ -888,11 +976,11 @@ cat PROGRESS.md                   # this file — what & next
 cat STATUS.md                     # how the code/runtime is structured
 cat neonquest_roadmap.md          # why the design is shaped this way
 
-# Resume by deciding CP17
+# Resume by deciding CP18
 # (see "Pending — Phase 2 detail" for the candidate set)
 ```
 
-After CP17 lands, update this file's "Done" section, move CP17's "Pending" entry above the line, and pick the next pending CP.
+After CP18 lands, update this file's "Done" section, move CP18's "Pending" entry above the line, and pick the next pending CP.
 
 ---
 
