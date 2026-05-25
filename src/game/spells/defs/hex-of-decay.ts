@@ -1,17 +1,13 @@
-// hex-of-decay — applies poison (dot) to one random opponent.
+// hex-of-decay — first dot variant. Single-target poison, cheap.
 
-import { applyStatus, notify } from "../effects/index.js";
-import type { SpellDef } from "../types.js";
+import { dotApplier } from "../families/dot-applier.js";
 
-export const hexOfDecay: SpellDef = {
+export const hexOfDecay = dotApplier({
   id: "hex-of-decay",
-  category: "debuff",
+  display: "Apply poison to one opponent.",
+  status: "poison",
   manaCost: 22,
   cooldownSec: 10,
   targeting: "random-other-on-grid",
-  effects: [
-    applyStatus("poison"),
-    notify("Poison applied."),
-  ],
-  display: "Apply poison to one opponent.",
-};
+  flavor: "{caster} hexes {target} with decay.",
+});

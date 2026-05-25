@@ -1,18 +1,15 @@
-// phase-shift — apply phased buff on self. Self-immunises against dot/cc/
-// debuff for the buff window (see status/effects/phased.ts onApply).
+// phase-shift — apply phased buff on self via the buff-self family. The
+// phased status's onApply self-immunises against dot/cc/debuff for the
+// buff window (see status/effects/phased.ts).
 
-import { applyStatus, notify } from "../effects/index.js";
-import type { SpellDef } from "../types.js";
+import { buffSelf } from "../families/buff-self.js";
 
-export const phaseShift: SpellDef = {
+export const phaseShift = buffSelf({
   id: "phase-shift",
+  display: "Briefly immune to incoming dot/cc/debuff statuses.",
   category: "phasing",
+  status: "phased",
   manaCost: 35,
   cooldownSec: 22,
-  targeting: "self",
-  effects: [
-    applyStatus("phased"),
-    notify("Phased — incoming statuses blocked."),
-  ],
-  display: "Briefly immune to incoming dot/cc/debuff statuses.",
-};
+  notifyText: "Phased — incoming statuses blocked.",
+});

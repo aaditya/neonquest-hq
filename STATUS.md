@@ -17,7 +17,7 @@ This document is the snapshot — what's built, what's pending, how to run it. U
 | DB | Postgres 16 via Prisma 5 | Single-file schema + migrations folder |
 | Logger | Winston | File transport at `logs/neonquest.log` (host-mounted) + stderr |
 | Orchestration | Docker Compose | `armagetron` + `postgres` services |
-| Tests | Vitest | 138 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry, visual language, cast/counter pipeline, HMAC signing, useItem flow |
+| Tests | Vitest | 197 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry + family templates, visual language, cast/counter pipeline, HMAC signing, useItem flow, loot drop-table + anchors + telemetry, position-log sampling/flush, bot session lifecycle |
 
 **Stack rationale lives in** `/Users/aaditya/.claude/projects/-Users-aaditya/memory/decisions.md`.
 
@@ -162,6 +162,12 @@ Each is an incremental milestone off the MVP. None block each other.
 
 Newest first. Each entry summarizes a session.
 
+- **Phase 2 CP11: spell family templates + second content sprint**
+  - Three parametric `SpellFamily` builders under `src/game/spells/families/`: `projectile` (locks attack-projectile + aoe-at-target, parametric on radius/growth/velocity/cost), `dot-applier` (locks debuff, parametric on status id + targeting + duration), `buff-self` (locks `self` targeting, takes `category` per-variant so overclock/warded/phased pick their natural bucket).
+  - Refactored existing spells to use the families: `bolt` → projectile; `hex-of-decay` → dot-applier; `dash`, `bulwark`, `phase-shift` → buff-self.
+  - Shipped 11 new variants: `dart`, `shard`, `lance`, `javelin` (projectile); `bleeding-curse`, `mana-blight`, `contagion` (dot-applier); `adrenaline`, `iron-skin`, `blur`, `second-wind` (buff-self). Catalog 19 → 30 spells; each new spell is a 7–13 line config call.
+  - `levelGate` is conditionally spread into the SpellDef literal so the `exactOptionalPropertyTypes: true` check stays clean.
+  - 16 new tests (13 in `tests/spell-families.test.ts`, 3 in `tests/spells.test.ts`); 197 total.
 - **Phase 2 CP5: item system + provenance**
   - `InventoryItem` qty-per-(player, kind) replaced by first-class `Item` rows (cuid, defId text, ownerAuth nullable, charges, quality). `ItemKind` Postgres enum dropped — the in-process `ItemKind` union (consumable / wand / ring / weapon / trinket) is the type model now, so adding a def doesn't need a migration.
   - Append-only signed `ItemTransfer` log. HMAC-SHA256 over `(itemId, fromAuth, toAuth, reason, at)` keyed on `ITEM_HMAC_SECRET` (env var; dev default with a startup warning). `verifyTransfer` uses `timingSafeEqual` and rejects any field tamper. This is the marketplace prerequisite landing on day one — no retrofit required.

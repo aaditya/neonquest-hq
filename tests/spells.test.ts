@@ -23,6 +23,32 @@ describe("spell registry", () => {
     }
   });
 
+  it("includes the CP11 family-template additions", () => {
+    const expected = [
+      // projectile family
+      "dart", "shard", "lance", "javelin",
+      // dot-applier family
+      "bleeding-curse", "mana-blight", "contagion",
+      // buff-self family
+      "adrenaline", "iron-skin", "blur", "second-wind",
+    ];
+    for (const id of expected) {
+      expect(SPELLS[id], `${id} missing`).toBeDefined();
+    }
+  });
+
+  it("projectile family variants share category but differ on tuning", () => {
+    const ids = ["dart", "bolt", "shard", "lance", "javelin"];
+    const defs = ids.map((id) => SPELLS[id]!);
+    for (const d of defs) expect(d.category).toBe("attack-projectile");
+    const distinctCosts = new Set(defs.map((d) => d.manaCost));
+    expect(distinctCosts.size).toBeGreaterThan(1);
+  });
+
+  it("the catalog reaches at least 30 spells", () => {
+    expect(listSpells().length).toBeGreaterThanOrEqual(30);
+  });
+
   it("listSpells returns a stable array", () => {
     const a = listSpells().map((s) => s.id);
     const b = listSpells().map((s) => s.id);

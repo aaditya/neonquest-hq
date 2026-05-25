@@ -1,18 +1,14 @@
-// bolt — fast, small projectile-style zone aimed at a random opponent.
-// Smaller radius + steeper shrink + higher outward velocity than fireball.
+// bolt — first projectile variant. Fast, small, mid-cost.
 
-import { announce, spawnZone } from "../effects/index.js";
-import type { SpellDef } from "../types.js";
+import { projectile } from "../families/projectile.js";
 
-export const bolt: SpellDef = {
+export const bolt = projectile({
   id: "bolt",
-  category: "attack-projectile",
+  display: "Fast, narrow projectile-style death zone.",
   manaCost: 20,
   cooldownSec: 4,
-  targeting: "aoe-at-target",
-  effects: [
-    spawnZone({ radius: 6, growth: -2.0, outwardVelocity: 60 }),
-    announce("{caster} fires a bolt at {target}!"),
-  ],
-  display: "Fast, narrow projectile-style death zone.",
-};
+  radius: 6,
+  growth: -2.0,
+  outwardVelocity: 60,
+  flavor: "{caster} fires a bolt at {target}!",
+});

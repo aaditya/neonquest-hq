@@ -1,17 +1,13 @@
-// bulwark — apply warded (buff) on self.
+// bulwark — apply warded (defense buff) on self via the buff-self family.
 
-import { applyStatus, notify } from "../effects/index.js";
-import type { SpellDef } from "../types.js";
+import { buffSelf } from "../families/buff-self.js";
 
-export const bulwark: SpellDef = {
+export const bulwark = buffSelf({
   id: "bulwark",
+  display: "Apply ward — incoming hostile statuses reduced.",
   category: "defense",
+  status: "warded",
   manaCost: 30,
   cooldownSec: 18,
-  targeting: "self",
-  effects: [
-    applyStatus("warded"),
-    notify("Warded."),
-  ],
-  display: "Apply ward — incoming hostile statuses reduced.",
-};
+  notifyText: "Warded.",
+});

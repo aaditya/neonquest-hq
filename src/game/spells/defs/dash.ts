@@ -1,18 +1,15 @@
-// dash — short overclock buff on self. Cheaper, briefer, lower-cooldown
-// alternative to /turbo's persistent brake flip.
+// dash — short overclock surge on self. Mobility-category variant of the
+// buff-self family (a brief, cheap movement burst).
 
-import { applyStatus, notify } from "../effects/index.js";
-import type { SpellDef } from "../types.js";
+import { buffSelf } from "../families/buff-self.js";
 
-export const dash: SpellDef = {
+export const dash = buffSelf({
   id: "dash",
+  display: "Short overclock surge — 4 seconds.",
   category: "mobility",
+  status: "overclock",
   manaCost: 15,
   cooldownSec: 8,
-  targeting: "self",
-  effects: [
-    applyStatus("overclock", { durationMs: 4_000 }),
-    notify("Dash!"),
-  ],
-  display: "Short overclock surge — 4 seconds.",
-};
+  durationMs: 4_000,
+  notifyText: "Dash!",
+});

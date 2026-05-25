@@ -30,6 +30,26 @@ import { reflectShield } from "./defs/reflect-shield.js";
 import { rend } from "./defs/rend.js";
 import { snare } from "./defs/snare.js";
 
+// CP11 — second content sprint. Three family templates seeded with multiple
+// variants each, proving the parametric path toward the 2000-spell catalog.
+// Family files live in src/game/spells/families/.
+//
+//   projectile  → dart, bolt (refactored), shard, lance, javelin
+//   dot-applier → hex-of-decay (refactored), bleeding-curse, mana-blight, contagion
+//   buff-self   → dash, bulwark, phase-shift (all refactored),
+//                 adrenaline, iron-skin, blur, second-wind
+import { adrenaline } from "./defs/adrenaline.js";
+import { bleedingCurse } from "./defs/bleeding-curse.js";
+import { blur } from "./defs/blur.js";
+import { contagion } from "./defs/contagion.js";
+import { dart } from "./defs/dart.js";
+import { ironSkin } from "./defs/iron-skin.js";
+import { javelin } from "./defs/javelin.js";
+import { lance } from "./defs/lance.js";
+import { manaBlight } from "./defs/mana-blight.js";
+import { secondWind } from "./defs/second-wind.js";
+import { shard } from "./defs/shard.js";
+
 const ALL: SpellDef[] = [
   // CP1–CP3 seed set
   fireball, turbo, heal, wardOfStillAir,
@@ -45,6 +65,12 @@ const ALL: SpellDef[] = [
   dash, bulwark, phaseShift,
   // CP7 — utility / counter
   antidote, reflectShield,
+  // CP11 — projectile family expansion
+  dart, shard, lance, javelin,
+  // CP11 — dot-applier family expansion
+  bleedingCurse, manaBlight, contagion,
+  // CP11 — buff-self family expansion
+  adrenaline, ironSkin, blur, secondWind,
 ];
 
 export const SPELLS: Record<string, SpellDef> = Object.fromEntries(
