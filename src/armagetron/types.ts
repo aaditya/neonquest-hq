@@ -3,6 +3,7 @@
 
 export type Event =
   | { kind: "PLAYER_ENTERED_GRID"; name: string; ip: string; screenName: string }
+  | { kind: "PLAYER_AI_ENTERED"; name: string; screenName: string }
   | { kind: "PLAYER_ENTERED_SPECTATOR"; name: string }
   | { kind: "PLAYER_LEFT"; name: string }
   | { kind: "PLAYER_RENAMED"; oldName: string; newName: string }

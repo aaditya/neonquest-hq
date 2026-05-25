@@ -13,6 +13,7 @@ import { log } from "./log.js";
 import { prisma } from "./db/client.js";
 import { handleChat, handleInvalidCommand } from "./chat/router.js";
 import {
+  onBotEntered,
   onPlayerEntered,
   onPlayerEnteredSpectator,
   onPlayerLeft,
@@ -31,6 +32,9 @@ async function dispatch(ev: Event): Promise<void> {
   switch (ev.kind) {
     case "PLAYER_ENTERED_GRID":
       await onPlayerEntered(ev.name, ev.ip, ev.screenName);
+      return;
+    case "PLAYER_AI_ENTERED":
+      onBotEntered(ev.name, ev.screenName);
       return;
     case "PLAYER_ENTERED_SPECTATOR":
       onPlayerEnteredSpectator(ev.name);

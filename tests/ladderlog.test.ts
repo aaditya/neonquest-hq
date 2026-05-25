@@ -12,6 +12,28 @@ describe("ladderlog parser", () => {
     });
   });
 
+  it("parses PLAYER_AI_ENTERED (no IP field — bots don't have one)", () => {
+    const ev = parseLine("PLAYER_AI_ENTERED gdb GDB the AI");
+    expect(ev).toEqual({
+      kind: "PLAYER_AI_ENTERED",
+      name: "gdb",
+      screenName: "GDB the AI",
+    });
+  });
+
+  it("PLAYER_AI_ENTERED with single-word screen name", () => {
+    const ev = parseLine("PLAYER_AI_ENTERED latex Latex");
+    expect(ev).toEqual({
+      kind: "PLAYER_AI_ENTERED",
+      name: "latex",
+      screenName: "Latex",
+    });
+  });
+
+  it("PLAYER_AI_ENTERED missing screen name is UNKNOWN", () => {
+    expect(parseLine("PLAYER_AI_ENTERED gdb")).toMatchObject({ kind: "UNKNOWN" });
+  });
+
   it("parses PLAYER_LEFT", () => {
     const ev = parseLine("PLAYER_LEFT bob@forums extra ignored fields");
     expect(ev).toEqual({ kind: "PLAYER_LEFT", name: "bob@forums" });

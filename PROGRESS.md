@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP9. 19 live spells, 173 unit tests passing. Ready to begin CP10.
+**Where we are right now**: Phase 2 complete through CP10. 19 live spells, 181 unit tests passing. Ready to begin CP11.
 
 ---
 
@@ -43,6 +43,50 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP10 — Bot-on-grid wiring (landed)
+
+Bots were already verified by the Phase 0 probe (`PLAYER_AI_ENTERED`,
+`ONLINE_AI`) but never routed into the runtime. Now they are:
+random-other targeting picks bots, AoE chained CC lands on bot
+targets, and the dev loop no longer needs three humans to test spells
+that target other players.
+
+Parser (`src/armagetron/ladderlog.ts` + `src/armagetron/types.ts`):
+
+- New `PLAYER_AI_ENTERED` event: `<name> <screen_name with spaces>`.
+  Distinguished from `PLAYER_ENTERED_GRID` only by the missing IP
+  field — bots don't have one.
+
+Session (`src/game/session.ts`):
+
+- New `bots` Set alongside `active`. Two distinct slices on purpose:
+  `active` is humans-with-Player-rows (XP / loot / cast eligible),
+  `bots` is AI players (valid spell targets but no DB side effects).
+- `onBotEntered(name, screenName)` mirrors `onPlayerEntered` minus the
+  DB upsert and welcome chat. Adds to `bots` + `onGrid`.
+- `onPlayerLeft` now clears every slice — `PLAYER_LEFT` fires for
+  bots too, and the cleanup is identical.
+- `onRoundStarted` refills `onGrid` from both `active` and `bots` so
+  the bot roster respawns alongside humans.
+
+Existing guards already gate on `active.has(name)`:
+- `inventory.rollKillDrop` (no FK violation on bot predators)
+- `leveling.award` (no XP for bots)
+- `loot/anchors.onPosition` (bots don't trip anchors)
+
+These continue to work — bots-in-onGrid doesn't leak into any of the
+human-only paths.
+
+Dispatch (`src/index.ts`): one new case calling `onBotEntered`.
+
+Tests:
+
+- `tests/ladderlog.test.ts`: 3 new parser tests (with screen name, with
+  single-word screen name, missing-screen-name → UNKNOWN).
+- `tests/session-bots.test.ts` (new, 5 tests): bot enters → bots+onGrid;
+  PLAYER_LEFT cleans both paths; ROUND_STARTED refills onGrid from both
+  rosters; a bot in onGrid is eligible for random-other targeting.
 
 #### CP9 — LootDrop telemetry (landed)
 
@@ -420,7 +464,8 @@ Files added / modified:
 | **CP7** | ✅ Done | First content sprint — 15 new declarative spell defs across 9 categories using only existing effect primitives. `restoreMana` gains a `{ toCaster }` option so drain spells (`mana-leech`) can compose with `applyStatus`. `/spells` now groups by category with headers and accepts an optional `/spells <category>` filter. Catalog: 19 spells total spanning 13/17 categories. 5 new tests. |
 | **CP8** | ✅ Done | `PositionLog` — sampled per-player positions to a new BigSerial table. Per-player counter samples every Nth event (default 5 of ~3 Hz → ~0.6 Hz/player). In-memory buffer flushes via the unified tick loop, on overflow, and during graceful shutdown. Env-driven enable/sample/flush/batch knobs. No FK (bot positions land too, matches CombatLog). 9 new tests. |
 | **CP9** | ✅ Done | `LootDrop` telemetry — per-pickup row including empty rolls (defId nullable). Captures `playerLevel` snapshot + anchor id/position so the dataset can answer drop-rate-by-level, per-item appearance, and per-anchor visit-rate queries. Fire-and-forget write, no batching (volume ~10/min). 3 new tests. |
-| CP10 | ⬜ Next | TBD — candidates: bot-on-grid wiring (`PLAYER_AI_ENTERED` into `onGrid`), retention sweep for high-volume logs, replay-viewer read API, or second content sprint toward 30 spells. |
+| **CP10** | ✅ Done | Bot-on-grid wiring — new `PLAYER_AI_ENTERED` parser + `onBotEntered` mirrors humans into a separate `bots` slice (no DB row, no XP/loot path). `onGrid` now refills from both rosters at ROUND_STARTED; random-other / AoE targeting picks bots. Existing `active.has` guards keep bots out of all human-only paths unchanged. 8 new tests. |
+| CP11 | ⬜ Next | TBD — candidates: retention sweep for high-volume logs, replay-viewer read API, loot analytics view, or second content sprint toward 30 spells. |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -439,7 +484,8 @@ Files added / modified:
 - 9 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`, `position_log`, `loot_drop`
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
 - 19 live spell defs across 13 categories; counter-spells in two flavours (`ward` negate, `reflect-shield` reflect)
-- 173 unit tests across 17 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, **loot drop-table + anchor proximity/respawn + LootDrop telemetry**, position-log sampling + flush
+- Bots fully routed: parsed at `PLAYER_AI_ENTERED`, tracked in a `bots` slice, on the grid at round-start, valid spell targets for random-other / AoE
+- 181 unit tests across 18 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, **bot session lifecycle**
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -447,12 +493,8 @@ Files added / modified:
 
 ## Pending — Phase 2 detail
 
-### CP10 — TBD (candidates)
+### CP11 — TBD (candidates)
 
-- **Bot-on-grid wiring.** session.ts only listens for
-  `PLAYER_ENTERED_GRID`; bots emit `PLAYER_AI_ENTERED`. Routing them
-  through the same handler unlocks AoE / chained CC testing without
-  human seats.
 - **Retention sweep job.** PositionLog, CombatLog, and LootDrop grow
   without bound; a sweep job + per-table retention windows (e.g. 30
   days hot, archive thereafter) keeps query times bounded.
@@ -466,6 +508,10 @@ Files added / modified:
   the family pattern (~50 parametric families × ~40 variants is the
   roadmap's path to 2000 spells, but a single family seed would prove
   the pipeline).
+- **Bot AI behaviour patches.** Bots are now valid targets but they
+  can't *cast* anything. A minimal "bot autocaster" tick that
+  occasionally fires a random no-mana spell would make multiplayer
+  test runs much more lively.
 
 ---
 
@@ -525,7 +571,7 @@ cd /Users/aaditya/Desktop/Work/neonquest/hq
 
 # State check
 git log --oneline                 # last commit
-npm test                          # expect 173 passing
+npm test                          # expect 181 passing
 docker compose ps                 # is anything still running?
 
 # Read in order of priority
@@ -533,11 +579,11 @@ cat PROGRESS.md                   # this file — what & next
 cat STATUS.md                     # how the code/runtime is structured
 cat neonquest_roadmap.md          # why the design is shaped this way
 
-# Resume by deciding CP10
+# Resume by deciding CP11
 # (see "Pending — Phase 2 detail" for the candidate set)
 ```
 
-After CP10 lands, update this file's "Done" section, move CP10's "Pending" entry above the line, and pick the next pending CP.
+After CP11 lands, update this file's "Done" section, move CP11's "Pending" entry above the line, and pick the next pending CP.
 
 ---
 

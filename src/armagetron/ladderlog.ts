@@ -21,6 +21,13 @@ export function parseLine(rawLine: string): Event | null {
       if (!m) return { kind: "UNKNOWN", raw: line };
       return { kind: "PLAYER_ENTERED_GRID", name: m[1]!, ip: m[2]!, screenName: m[3]! };
     }
+    case "PLAYER_AI_ENTERED": {
+      // PLAYER_AI_ENTERED <name> <screen_name with possible spaces>
+      // Bots have no IP — that's the only structural difference from humans.
+      const m = rest.match(/^(\S+)\s+(.+)$/);
+      if (!m) return { kind: "UNKNOWN", raw: line };
+      return { kind: "PLAYER_AI_ENTERED", name: m[1]!, screenName: m[2]! };
+    }
     case "PLAYER_LEFT": {
       const name = rest.split(/\s+/, 1)[0];
       if (!name) return { kind: "UNKNOWN", raw: line };

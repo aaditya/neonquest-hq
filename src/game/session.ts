@@ -1,14 +1,21 @@
 // Per-player session and presence state.
-// Three orthogonal slices, all keyed on the Armagetron auth/user name:
+// Four orthogonal slices, all keyed on the Armagetron auth/user name:
 //
-//   * active   — connected to the server (whether playing or spectating)
-//   * onGrid   — currently alive and on the playfield this round
+//   * active   — human players: connected to the server (whether playing
+//                or spectating). Backed by a Player row; only humans get
+//                XP / loot / cast access.
+//   * bots     — AI players: tracked separately because they have no DB
+//                row and shouldn't accrue XP, but they are valid spell
+//                targets (random-other, AoE) and they do emit GRIDPOS.
+//   * onGrid   — anyone (human or bot) currently alive and on the
+//                playfield this round. spells.ts and targeting gate on
+//                this; bots-in-onGrid is the whole point of CP10.
 //   * positions — last reported (x, y) from PLAYER_GRIDPOS; used by spells
-//                 that need to avoid the caster's location (e.g. fireball)
+//                that need to avoid the caster's location (e.g. fireball).
 //
-// onGrid is what spells.ts gates on. It's removed on death and on entering
-// spectator mode; refilled on PLAYER_ENTERED_GRID (initial join) and on
-// every ROUND_STARTED (everyone respawns at round boundary).
+// onGrid is removed on death and on entering spectator mode; refilled
+// on PLAYER_ENTERED_GRID / PLAYER_AI_ENTERED (initial join) and on every
+// ROUND_STARTED (everyone respawns at round boundary).
 
 import { getOrCreatePlayer } from "../db/repo.js";
 import { sayTo } from "../armagetron/commands.js";
@@ -21,6 +28,7 @@ import { recordPosition as logPosition, clearForPlayer as clearPositionCounter }
 import { log } from "../log.js";
 
 export const active = new Set<string>();
+export const bots = new Set<string>();
 export const onGrid = new Set<string>();
 
 export interface Position {
@@ -69,8 +77,22 @@ export async function onPlayerEntered(
   sayTo(name, info("/help for commands.  /spells to see what you can cast."));
 }
 
+/**
+ * Mirror of onPlayerEntered for AI players. Bots get added to `bots` and
+ * `onGrid` only — no DB upsert, no welcome chat. This is what makes them
+ * eligible spell targets for random-other / AoE targeting.
+ */
+export function onBotEntered(name: string, screenName: string): void {
+  bots.add(name);
+  onGrid.add(name);
+  log.info("bot entered", { name, screenName });
+}
+
 export async function onPlayerLeft(name: string): Promise<void> {
+  // PLAYER_LEFT fires for both humans and bots — drop from every slice
+  // regardless of which set the name came from.
   active.delete(name);
+  bots.delete(name);
   onGrid.delete(name);
   positionMap.delete(name);
   removeAllStatuses(name);
@@ -98,8 +120,9 @@ export function onRoundStarted(): void {
   clearAllTurbos();
   // Everyone connected respawns at round boundary. We can't distinguish
   // "joined the round" from "spectating this round" without extra events,
-  // so we approximate: everyone in active is back on grid. Spectators who
-  // didn't toggle out will re-emit PLAYER_ENTERED_SPECTATOR shortly after
-  // and we'll remove them again.
+  // so we approximate: everyone in active OR bots is back on grid.
+  // Spectators who didn't toggle out will re-emit PLAYER_ENTERED_SPECTATOR
+  // shortly after and we'll remove them again.
   for (const name of active) onGrid.add(name);
+  for (const name of bots) onGrid.add(name);
 }
