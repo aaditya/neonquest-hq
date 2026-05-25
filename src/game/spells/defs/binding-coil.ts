@@ -1,17 +1,13 @@
-// binding-coil — root one random opponent (cc).
+// binding-coil — first cc-applier variant. Single-target root.
 
-import { announce, applyStatus } from "../effects/index.js";
-import type { SpellDef } from "../types.js";
+import { ccApplier } from "../families/cc-applier.js";
 
-export const bindingCoil: SpellDef = {
+export const bindingCoil = ccApplier({
   id: "binding-coil",
-  category: "control",
+  display: "Root one opponent in place.",
+  status: "rooted",
   manaCost: 30,
   cooldownSec: 14,
   targeting: "random-other-on-grid",
-  effects: [
-    applyStatus("rooted"),
-    announce("{caster} binds {target}!"),
-  ],
-  display: "Root one opponent in place.",
-};
+  flavor: "{caster} binds {target}!",
+});

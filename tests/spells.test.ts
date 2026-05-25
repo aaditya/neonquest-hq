@@ -37,6 +37,35 @@ describe("spell registry", () => {
     }
   });
 
+  it("includes the CP16 family-wave additions", () => {
+    const expected = [
+      // heal-self family
+      "mend", "triage", "regenerate",
+      // cc-applier family
+      "hush", "disorient", "web", "paralyze", "silence-veil", "chaos-touch",
+      // static-zone family
+      "tarpit", "smolder", "crater",
+    ];
+    for (const id of expected) {
+      expect(SPELLS[id], `${id} missing`).toBeDefined();
+    }
+  });
+
+  it("cc-applier variants all sit in the control category", () => {
+    const ids = ["binding-coil", "snare", "hush", "disorient", "web", "paralyze", "silence-veil", "chaos-touch"];
+    for (const id of ids) {
+      expect(SPELLS[id]!.category, `${id} not control`).toBe("control");
+    }
+  });
+
+  it("static-zone variants all sit in attack-zone with aoe-at-caster", () => {
+    const ids = ["minefield", "tarpit", "smolder", "crater"];
+    for (const id of ids) {
+      expect(SPELLS[id]!.category, `${id} category`).toBe("attack-zone");
+      expect(SPELLS[id]!.targeting, `${id} targeting`).toBe("aoe-at-caster");
+    }
+  });
+
   it("projectile family variants share category but differ on tuning", () => {
     const ids = ["dart", "bolt", "shard", "lance", "javelin"];
     const defs = ids.map((id) => SPELLS[id]!);
@@ -45,8 +74,8 @@ describe("spell registry", () => {
     expect(distinctCosts.size).toBeGreaterThan(1);
   });
 
-  it("the catalog reaches at least 30 spells", () => {
-    expect(listSpells().length).toBeGreaterThanOrEqual(30);
+  it("the catalog reaches at least 42 spells (after CP16)", () => {
+    expect(listSpells().length).toBeGreaterThanOrEqual(42);
   });
 
   it("listSpells returns a stable array", () => {

@@ -5,8 +5,11 @@
 
 import { describe, expect, it } from "vitest";
 import { buffSelf } from "../src/game/spells/families/buff-self.js";
+import { ccApplier } from "../src/game/spells/families/cc-applier.js";
 import { dotApplier } from "../src/game/spells/families/dot-applier.js";
+import { healSelf } from "../src/game/spells/families/heal-self.js";
 import { projectile } from "../src/game/spells/families/projectile.js";
+import { staticZone } from "../src/game/spells/families/static-zone.js";
 
 describe("projectile family", () => {
   const base = {
@@ -128,5 +131,91 @@ describe("buff-self family", () => {
 
   it("emits exactly two effects (apply + notify)", () => {
     expect(buffSelf(base).effects).toHaveLength(2);
+  });
+});
+
+describe("heal-self family (CP16)", () => {
+  const base = {
+    id: "test-heal",
+    display: "test",
+    manaCost: 30,
+    cooldownSec: 15,
+    rubberAmount: 20,
+    notifyText: "healed",
+  };
+
+  it("locks category to healing and targeting to self", () => {
+    const s = healSelf(base);
+    expect(s.category).toBe("healing");
+    expect(s.targeting).toBe("self");
+  });
+
+  it("emits exactly two effects (modifyRubber + notify)", () => {
+    expect(healSelf(base).effects).toHaveLength(2);
+  });
+
+  it("forwards levelGate when provided, omits otherwise", () => {
+    expect(healSelf({ ...base, levelGate: 30 }).levelGate).toBe(30);
+    expect(healSelf(base).levelGate).toBeUndefined();
+  });
+});
+
+describe("cc-applier family (CP16)", () => {
+  const base = {
+    id: "test-cc",
+    display: "test",
+    status: "rooted" as const,
+    manaCost: 30,
+    cooldownSec: 14,
+    targeting: "random-other-on-grid" as const,
+    flavor: "{caster} cc's {target}",
+  };
+
+  it("locks category to control regardless of status category", () => {
+    // rooted is cc, slowed is debuff, confused is debuff — all still produce "control" spell category.
+    for (const status of ["rooted", "slowed", "confused", "silenced"] as const) {
+      const s = ccApplier({ ...base, id: `t-${status}`, status });
+      expect(s.category).toBe("control");
+    }
+  });
+
+  it("respects per-variant targeting", () => {
+    const single = ccApplier(base);
+    const aoe = ccApplier({ ...base, id: "t-aoe", targeting: "aoe-at-target" });
+    expect(single.targeting).toBe("random-other-on-grid");
+    expect(aoe.targeting).toBe("aoe-at-target");
+  });
+
+  it("forwards levelGate + durationMs when provided", () => {
+    const s = ccApplier({ ...base, levelGate: 20, durationMs: 6000 });
+    expect(s.levelGate).toBe(20);
+    // durationMs is consumed inside the closure — effects count stays 2.
+    expect(s.effects).toHaveLength(2);
+  });
+});
+
+describe("static-zone family (CP16)", () => {
+  const base = {
+    id: "test-zone",
+    display: "test",
+    manaCost: 40,
+    cooldownSec: 20,
+    radius: 15,
+    growth: -0.1,
+    notifyText: "zoned",
+  };
+
+  it("locks category to attack-zone and targeting to aoe-at-caster", () => {
+    const s = staticZone(base);
+    expect(s.category).toBe("attack-zone");
+    expect(s.targeting).toBe("aoe-at-caster");
+  });
+
+  it("forwards levelGate", () => {
+    expect(staticZone({ ...base, levelGate: 35 }).levelGate).toBe(35);
+  });
+
+  it("emits exactly two effects (spawnZone + notify)", () => {
+    expect(staticZone(base).effects).toHaveLength(2);
   });
 });

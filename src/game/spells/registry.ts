@@ -50,6 +50,27 @@ import { manaBlight } from "./defs/mana-blight.js";
 import { secondWind } from "./defs/second-wind.js";
 import { shard } from "./defs/shard.js";
 
+// CP16 — third content sprint. Three more family templates push the
+// catalog from 30 to 43 spells. heal-self refactors `heal`; cc-applier
+// refactors `binding-coil` + `snare`; static-zone refactors `minefield`.
+//
+//   heal-self   → heal (refactored), mend, triage, regenerate
+//   cc-applier  → binding-coil (refactored), snare (refactored),
+//                 hush, disorient, web, paralyze, silence-veil, chaos-touch
+//   static-zone → minefield (refactored), tarpit, smolder, crater
+import { chaosTouch } from "./defs/chaos-touch.js";
+import { crater } from "./defs/crater.js";
+import { disorient } from "./defs/disorient.js";
+import { hush } from "./defs/hush.js";
+import { mend } from "./defs/mend.js";
+import { paralyze } from "./defs/paralyze.js";
+import { regenerate } from "./defs/regenerate.js";
+import { silenceVeil } from "./defs/silence-veil.js";
+import { smolder } from "./defs/smolder.js";
+import { tarpit } from "./defs/tarpit.js";
+import { triage } from "./defs/triage.js";
+import { web } from "./defs/web.js";
+
 const ALL: SpellDef[] = [
   // CP1–CP3 seed set
   fireball, turbo, heal, wardOfStillAir,
@@ -71,6 +92,12 @@ const ALL: SpellDef[] = [
   bleedingCurse, manaBlight, contagion,
   // CP11 — buff-self family expansion
   adrenaline, ironSkin, blur, secondWind,
+  // CP16 — heal-self family expansion
+  mend, triage, regenerate,
+  // CP16 — cc-applier family expansion
+  hush, disorient, web, paralyze, silenceVeil, chaosTouch,
+  // CP16 — static-zone family expansion
+  tarpit, smolder, crater,
 ];
 
 export const SPELLS: Record<string, SpellDef> = Object.fromEntries(

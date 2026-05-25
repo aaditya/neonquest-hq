@@ -17,7 +17,7 @@ This document is the snapshot — what's built, what's pending, how to run it. U
 | DB | Postgres 16 via Prisma 5 | Single-file schema + migrations folder |
 | Logger | Winston | File transport at `logs/neonquest.log` (host-mounted) + stderr |
 | Orchestration | Docker Compose | `armagetron` + `postgres` services |
-| Tests | Vitest | 240 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry + family templates, visual language, cast/counter pipeline, HMAC signing, useItem flow, loot drop-table + anchors + telemetry, position-log sampling/flush, bot session lifecycle, retention sweep, bot autocast pipeline, replay read API, loot analytics views |
+| Tests | Vitest | 252 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry + family templates (6 families), visual language, cast/counter pipeline, HMAC signing, useItem flow, loot drop-table + anchors + telemetry, position-log sampling/flush, bot session lifecycle, retention sweep, bot autocast pipeline, replay read API, loot analytics views |
 
 **Stack rationale lives in** `/Users/aaditya/.claude/projects/-Users-aaditya/memory/decisions.md`.
 
@@ -162,6 +162,12 @@ Each is an incremental milestone off the MVP. None block each other.
 
 Newest first. Each entry summarizes a session.
 
+- **Phase 2 CP16: second family wave (heal-self / cc-applier / static-zone)**
+  - Three more family templates seeded with 12 new variants. Catalog 30 → 42, family count 3 → 6.
+  - `heal-self` locks category `healing` + `self` targeting; variants tune rubber amount, mana, cooldown. Refactor: `heal`. New: `mend`, `triage`, `regenerate` (gated). Notes that `modifyRubber` currently sets `CYCLE_RUBBER` globally — a per-caster primitive is a Phase 3 follow-up.
+  - `cc-applier` locks `category: control` but takes status (rooted / silenced / slowed / confused) and targeting (single-random or AoE-at-target) per variant. Refactor: `binding-coil`, `snare`. New: `hush` (silence), `disorient` (confuse), `web` (AoE slow), `paralyze` (gated root), `silence-veil` (gated AoE silence), `chaos-touch` (cheap confuse). Proves a single family can compose two orthogonal axes without explosion.
+  - `static-zone` locks `category: attack-zone` + `targeting: aoe-at-caster` + zero outward velocity. Inverse of `projectile`. Refactor: `minefield`. New: `tarpit`, `smolder`, `crater` (gated).
+  - 12 new tests (11 family invariants + 1 catalog floor); 252 total.
 - **Phase 2 CP15: loot analytics views**
   - Three Postgres materialised views over `LootDrop` (migration `20260525090000_loot_analytics`): `loot_drop_rate_by_level`, `loot_drops_per_item_by_level`, `loot_drops_per_anchor`. Each has a unique index for non-blocking `REFRESH MATERIALIZED VIEW CONCURRENTLY`.
   - `src/game/loot-analytics/index.ts` exposes typed `$queryRaw` helpers that coerce Postgres `bigint` counts to JS `number` at the boundary (JSON.stringify chokes on BigInt).

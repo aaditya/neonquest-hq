@@ -1,15 +1,12 @@
-import { modifyRubber, notify } from "../effects/index.js";
-import type { SpellDef } from "../types.js";
+// heal — first heal-self variant. Mid-cost, mid-cooldown rubber refresh.
 
-export const heal: SpellDef = {
+import { healSelf } from "../families/heal-self.js";
+
+export const heal = healSelf({
   id: "heal",
-  category: "healing",
+  display: "Top up rubber.",
   manaCost: 35,
   cooldownSec: 20,
-  targeting: "self",
-  effects: [
-    modifyRubber(20),
-    notify("Rubber restored."),
-  ],
-  display: "Top up rubber.",
-};
+  rubberAmount: 20,
+  notifyText: "Rubber restored.",
+});

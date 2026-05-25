@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP15. 30 live spells across 3 family templates, retention sweep, bot autocast, replay read API, loot analytics materialised views, 240 unit tests passing. Ready to begin CP16.
+**Where we are right now**: Phase 2 complete through CP16. 42 live spells across 6 family templates, retention sweep, bot autocast, replay read API, loot analytics, 252 unit tests passing. CP17 candidate set queued.
 
 ---
 
@@ -43,6 +43,52 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP16 — Second family wave (landed)
+
+Three more family templates seeded with multiple variants each. CP11
+landed 3 families × 19 spells; CP16 adds 3 more families × 23 spells
+collectively. Catalog 30 → 42; family count 3 → 6. The roadmap's
+"past 50 spells" target carries to CP17 (a third wave or expanding the
+existing six).
+
+New family templates (`src/game/spells/families/`):
+
+- `heal-self.ts` — `targeting: "self"`, category `healing`. Param:
+  rubber amount + mana cost + cooldown + level gate. Effects:
+  `modifyRubber` + `notify`. Notes the existing global-rubber semantics
+  (a heal grants rubber to everyone on grid) and flags a per-caster
+  rubber primitive as a Phase 3 follow-up.
+- `cc-applier.ts` — category `control` (locked), per-variant `status`
+  (rooted / silenced / slowed / confused), per-variant `targeting`
+  (single random or AoE-at-target). Proves family templates compose
+  across two orthogonal axes (status × targeting) without explosion.
+- `static-zone.ts` — category `attack-zone` (locked), `targeting:
+  "aoe-at-caster"`, zero outward velocity. Inverse of `projectile`:
+  bigger radius, slower shrink, area denial.
+
+Refactored existing spells onto the new templates:
+
+- `heal` → `heal-self`
+- `binding-coil`, `snare` → `cc-applier`
+- `minefield` → `static-zone`
+
+New variants (12 total):
+
+| Family | New ids |
+|---|---|
+| heal-self | `mend`, `triage`, `regenerate` (level-gated) |
+| cc-applier | `hush` (silence), `disorient` (confuse), `web` (AoE slow), `paralyze` (gated root), `silence-veil` (gated AoE silence), `chaos-touch` (cheap confuse) |
+| static-zone | `tarpit`, `smolder`, `crater` (gated huge) |
+
+Tests:
+
+- `tests/spell-families.test.ts` gains 11 tests across the three new
+  families (locked category/targeting invariants, levelGate forwarding
+  for each, per-variant axis flexibility for `cc-applier`, effect-count
+  discipline).
+- `tests/spells.test.ts` gains CP16 ids assertion, cc-applier-cohesion
+  + static-zone-cohesion checks, and the `>= 42 spells` catalog floor.
 
 #### CP15 — Loot analytics view (landed)
 
@@ -726,7 +772,8 @@ Files added / modified:
 | **CP13** | ✅ Done | Bot autocaster — new `castAsBot` in `cast.ts` (no DB lookup, synthetic level, bypasses mana — still runs the full cast/counter pipeline). `src/game/bot-autocaster/` walks the `bots` slice on a ticker, rolls per-bot chance, picks from a curated 9-spell allowlist. Env-tunable interval/chance/level. Counter spells excluded; bot casts are countersable by humans. 10 new tests. |
 | **CP14** | ✅ Done | Replay-viewer read API — sibling Node process exposes `GET /replay?from=&to=&player=&limit=` joining `PositionLog` + `CombatLog` over the window. Wire format pinned in `types.ts`. Pure `parseReplayQuery` validator + parallel Prisma `findMany`s in `handlers.ts`. Node built-in `http` server (no framework). `/health` endpoint. `npm run replay-api` / `npm run dev:replay-api` scripts. 19 new tests (parse + handler + HTTP integration). |
 | **CP15** | ✅ Done | Loot analytics views — three Postgres materialised views over `LootDrop`: drop rate by level, drops per item × level, drops per anchor. Unique indexes for `REFRESH ... CONCURRENTLY`. Typed `$queryRaw` helpers with bigint→number coercion. Refresh ticker (default 10 min) + new `GET /loot-analytics` endpoint on the replay API. 6 new tests. |
-| CP16 | ⬜ Next | Second family wave — CP11 seeded 3 families; roadmap calls out `mobility-dash` / `mobility-blink` / `heal-self` / `cc-applier` / `summon-decoy` next. Each adds 3–5 variants; pushes catalog past 50 spells. |
+| **CP16** | ✅ Done | Second family wave — three new family templates (`heal-self`, `cc-applier`, `static-zone`). Refactors `heal`, `binding-coil`, `snare`, `minefield` onto them. 12 new spells; catalog 30 → 42. Family count 3 → 6. `cc-applier` proves a family can compose two orthogonal axes (status × targeting) without explosion. 12 new tests (11 family invariants + 1 cohesion). |
+| CP17 | ⬜ Next | TBD — candidates: push past 50 spells (a third family wave or expanding the six), per-caster rubber primitive (heal-self semantics fix), `terrain`/`summon`/`resurrection` category seeds once engine primitives exist, frontend scrubber against the replay API, or `mark-of-doom` etc. status content cleanup. |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -744,12 +791,12 @@ Files added / modified:
 
 - 9 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`, `position_log`, `loot_drop`
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
-- 30 live spell defs across 13 categories, 3 family templates (`projectile` / `dot-applier` / `buff-self`); counter-spells in two flavours (`ward` negate, `reflect-shield` reflect)
+- 42 live spell defs across 13 categories, 6 family templates (`projectile` / `dot-applier` / `buff-self` / `heal-self` / `cc-applier` / `static-zone`); counter-spells in two flavours (`ward` negate, `reflect-shield` reflect)
 - Bots fully routed: parsed at `PLAYER_AI_ENTERED`, tracked in a `bots` slice, on the grid at round-start, valid spell targets for random-other / AoE, and initiators via the autocaster (curated 9-spell allowlist, cast/counter pipeline visible to humans)
 - Retention sweep keeps PositionLog/CombatLog/LootDrop growth bounded (30-day default windows, hourly batched DELETE)
 - Replay read API (`src/replay-api/`) — sibling Node process; `/replay?from=&to=&player=&limit=` returns joined PositionLog + CombatLog; `/loot-analytics` returns the three materialised-view datasets; wire format pinned ahead of frontend
 - 10 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`, `position_log`, `loot_drop`, `loot_analytics`
-- 240 unit tests across 23 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, spell-family builders + parametric variant invariants, retention sweep batched DELETE / iteration cap / per-table cutoff, bot autocast pipeline (no DB lookup) + ticker selection / cooldown gating, replay-api parse + handler + live HTTP integration, **loot-analytics bigint coercion + view-name dispatch + refresh fault-tolerance**
+- 252 unit tests across 23 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, **spell-family builders + parametric variant invariants (now 6 families)**, retention sweep batched DELETE / iteration cap / per-table cutoff, bot autocast pipeline (no DB lookup) + ticker selection / cooldown gating, replay-api parse + handler + live HTTP integration, loot-analytics bigint coercion + view-name dispatch + refresh fault-tolerance
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -759,12 +806,21 @@ Files added / modified:
 
 ### Upcoming CPs
 
-Remaining: CP16 second family wave.
+CP12–CP16 batch is complete. CP17 candidates:
 
-- **Second family wave (CP16).** CP11 seeded 3 families. The roadmap
-  calls out `mobility-dash`, `mobility-blink`, `heal-self`, `cc-applier`,
-  `summon-decoy` as the next templates. Each adds 3–5 variants and
-  pushes the catalog past 50 spells.
+- **Push past 50 spells.** Third family wave or deeper variant expansion
+  in the existing six. Easy lift now that the family pattern is proven.
+- **Per-caster rubber primitive.** Currently `modifyRubber` sets
+  `CYCLE_RUBBER` globally, so a heal-self technically grants every
+  on-grid player a rubber boost. A `CYCLE_RUBBER_PLAYER <name> <value>`
+  command (speculative — needs the same probe step as the other
+  per-player physics commands) would fix the semantics.
+- **Frontend scrubber.** The replay-api + loot-analytics wire formats
+  are pinned; a thin React/Svelte page reading them is the natural
+  next move toward Phase 3 spectacle.
+- **Engine-gated category seeds.** `terrain` / `summon` / `resurrection`
+  need engine primitives we haven't probed yet. A Phase 0-style probe
+  session would unlock seven categories' worth of content.
 
 ---
 
@@ -824,7 +880,7 @@ cd /Users/aaditya/Desktop/Work/neonquest/hq
 
 # State check
 git log --oneline                 # last commit
-npm test                          # expect 240 passing
+npm test                          # expect 252 passing
 docker compose ps                 # is anything still running?
 
 # Read in order of priority
@@ -832,11 +888,11 @@ cat PROGRESS.md                   # this file — what & next
 cat STATUS.md                     # how the code/runtime is structured
 cat neonquest_roadmap.md          # why the design is shaped this way
 
-# Resume by deciding CP16
+# Resume by deciding CP17
 # (see "Pending — Phase 2 detail" for the candidate set)
 ```
 
-After CP16 lands, update this file's "Done" section, move CP16's "Pending" entry above the line, and pick the next pending CP.
+After CP17 lands, update this file's "Done" section, move CP17's "Pending" entry above the line, and pick the next pending CP.
 
 ---
 

@@ -1,17 +1,13 @@
-// snare — slow one random opponent (debuff).
+// snare — first slowed cc-applier variant. Single-target, cheap.
 
-import { applyStatus, notify } from "../effects/index.js";
-import type { SpellDef } from "../types.js";
+import { ccApplier } from "../families/cc-applier.js";
 
-export const snare: SpellDef = {
+export const snare = ccApplier({
   id: "snare",
-  category: "control",
+  display: "Slow one opponent.",
+  status: "slowed",
   manaCost: 22,
   cooldownSec: 10,
   targeting: "random-other-on-grid",
-  effects: [
-    applyStatus("slowed"),
-    notify("Target slowed."),
-  ],
-  display: "Slow one opponent.",
-};
+  flavor: "{caster} snares {target}.",
+});
