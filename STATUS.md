@@ -17,7 +17,7 @@ This document is the snapshot — what's built, what's pending, how to run it. U
 | DB | Postgres 16 via Prisma 5 | Single-file schema + migrations folder |
 | Logger | Winston | File transport at `logs/neonquest.log` (host-mounted) + stderr |
 | Orchestration | Docker Compose | `armagetron` + `postgres` services |
-| Tests | Vitest | 197 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry + family templates, visual language, cast/counter pipeline, HMAC signing, useItem flow, loot drop-table + anchors + telemetry, position-log sampling/flush, bot session lifecycle |
+| Tests | Vitest | 205 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry + family templates, visual language, cast/counter pipeline, HMAC signing, useItem flow, loot drop-table + anchors + telemetry, position-log sampling/flush, bot session lifecycle, retention sweep |
 
 **Stack rationale lives in** `/Users/aaditya/.claude/projects/-Users-aaditya/memory/decisions.md`.
 
@@ -162,6 +162,12 @@ Each is an incremental milestone off the MVP. None block each other.
 
 Newest first. Each entry summarizes a session.
 
+- **Phase 2 CP12: retention sweep**
+  - `src/game/retention/` runs on the unified tick loop (default hourly), deleting PositionLog/CombatLog/LootDrop rows past per-table retention windows. Without it the three telemetry tables grow without bound — PositionLog alone is ~35k rows/hour at the 16-player cap.
+  - Batched DELETE via `$executeRaw` with a `LIMIT` subquery: `DELETE FROM "T" WHERE id IN (SELECT id FROM "T" WHERE at < $cutoff LIMIT $n)`. Bounds lock duration and transaction size — Prisma's `deleteMany` has no LIMIT and would try to delete every eligible row on the first sweep of an aged server.
+  - Per-table `RETENTION_*_DAYS` env vars (default 30; set to `0` to skip a table). Sweep interval, batch size, and per-sweep iteration cap are also env-tuned. Disabled mode (`RETENTION_ENABLED=0`) skips ticker registration entirely.
+  - Table whitelist via a `PurgeableTable` union + switch over literal SQL — table names never interpolated dynamically.
+  - 8 new tests (`tests/retention.test.ts`); 205 total.
 - **Phase 2 CP11: spell family templates + second content sprint**
   - Three parametric `SpellFamily` builders under `src/game/spells/families/`: `projectile` (locks attack-projectile + aoe-at-target, parametric on radius/growth/velocity/cost), `dot-applier` (locks debuff, parametric on status id + targeting + duration), `buff-self` (locks `self` targeting, takes `category` per-variant so overclock/warded/phased pick their natural bucket).
   - Refactored existing spells to use the families: `bolt` → projectile; `hex-of-decay` → dot-applier; `dash`, `bulwark`, `phase-shift` → buff-self.

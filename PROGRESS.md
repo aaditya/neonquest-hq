@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP11. 30 live spells across 3 family templates, 197 unit tests passing. Ready to begin CP12.
+**Where we are right now**: Phase 2 complete through CP12. 30 live spells across 3 family templates, retention sweep landing in place, 205 unit tests passing. Ready to begin CP13.
 
 ---
 
@@ -43,6 +43,53 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP12 — Retention sweep (landed)
+
+PositionLog, CombatLog, and LootDrop now have bounded growth. A single
+unified-tick-loop sweeper deletes rows past per-table retention windows
+in batched DELETEs, hourly by default.
+
+Module (`src/game/retention/index.ts`):
+
+- Env config (read once at module load, overridable in tests):
+  - `RETENTION_ENABLED` (`1`/`0`, default `1`)
+  - `RETENTION_POSITION_LOG_DAYS` (default 30; `0` disables that table)
+  - `RETENTION_COMBAT_LOG_DAYS` (default 30)
+  - `RETENTION_LOOT_DROP_DAYS` (default 30)
+  - `RETENTION_SWEEP_INTERVAL_MS` (default 3,600,000)
+  - `RETENTION_BATCH_SIZE` (default 1000)
+  - `RETENTION_MAX_ITERATIONS` (default 50 — bounds per-sweep work)
+- `sweepOnce(now?)` returns `{ positionLog, combatLog, lootDrop }`
+  row-deletion counts. Each enabled table iterates batched DELETEs until
+  a partial batch (no more eligible rows) or the iteration cap fires.
+- Batched DELETE via `$executeRaw` with a `LIMIT` subquery:
+  `DELETE FROM "T" WHERE id IN (SELECT id FROM "T" WHERE at < $cutoff LIMIT $n)`.
+  Bounds lock duration and transaction size; `deleteMany` has no LIMIT
+  and would try to delete everything past the cutoff in one statement on
+  the first run.
+- Table whitelist is enforced by a `PurgeableTable` union + a switch over
+  literal SQL — no string interpolation of table names. Audits stay
+  grep-able by SQL text.
+- `registerRetentionSweeper()` registers a ticker on the unified loop
+  (`everyMs: sweepIntervalMs`). When disabled, registration is skipped.
+
+Wiring (`src/index.ts`):
+
+- Boot adds `registerRetentionSweeper()` after the position-log flusher
+  and before `startTick()`.
+
+Tests (`tests/retention.test.ts`, 8 tests):
+
+- No eligible rows → 0 deletions, one probe DELETE per enabled table.
+- Partial-batch return ends the per-table loop after a single iteration.
+- Full-batch returns trigger another iteration; partial-batch stops it.
+- `maxIterationsPerSweep` caps total work even if the feed never empties.
+- `retentionDays = 0` skips that table entirely (no SQL emitted).
+- Cutoff math is `now − retentionDays` per table (independent windows).
+- Each DELETE is parameterised with `(cutoff, batchSize)`.
+- A rejected `$executeRaw` bubbles up so the ticker logs and the next
+  sweep can retry; the buffer isn't being held.
 
 #### CP11 — Spell family templates + second content sprint (landed)
 
@@ -517,7 +564,8 @@ Files added / modified:
 | **CP9** | ✅ Done | `LootDrop` telemetry — per-pickup row including empty rolls (defId nullable). Captures `playerLevel` snapshot + anchor id/position so the dataset can answer drop-rate-by-level, per-item appearance, and per-anchor visit-rate queries. Fire-and-forget write, no batching (volume ~10/min). 3 new tests. |
 | **CP10** | ✅ Done | Bot-on-grid wiring — new `PLAYER_AI_ENTERED` parser + `onBotEntered` mirrors humans into a separate `bots` slice (no DB row, no XP/loot path). `onGrid` now refills from both rosters at ROUND_STARTED; random-other / AoE targeting picks bots. Existing `active.has` guards keep bots out of all human-only paths unchanged. 8 new tests. |
 | **CP11** | ✅ Done | Family templates + second content sprint — three parametric `SpellFamily` builders (`projectile`, `dot-applier`, `buff-self`) seed the path from 30 to 2000 spells. Refactor `bolt`, `hex-of-decay`, `dash`, `bulwark`, `phase-shift` to use them. Ship 11 new variants. Catalog 19 → 30 spells; every new spell is a 7–13 line config call. `buff-self` proves families can take category as a per-variant param (overclock → buff/mobility, warded → defense, phased → phasing). 16 new tests. |
-| CP12 | ⬜ Next | TBD — candidates: retention sweep for high-volume logs, replay-viewer read API, loot analytics view, second family wave (mobility-dash, heal-self, cc-applier), or bot autocaster for livelier multiplayer test runs. |
+| **CP12** | ✅ Done | Retention sweep — `src/game/retention/` runs hourly on the unified tick loop, deleting PositionLog/CombatLog/LootDrop rows past per-table retention windows. Batched DELETEs via `$executeRaw` with a `LIMIT` subquery; iteration cap bounds per-sweep work. Env-driven knobs for days-per-table + interval + batch size. Whitelisted tables only. 8 new tests. |
+| CP13 | ⬜ Next | Bot autocaster — bots are now valid spell targets but can't cast. Minimal tick that occasionally fires a random no-mana spell from each bot would make multiplayer test runs much more lively without engine work. |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -537,7 +585,8 @@ Files added / modified:
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
 - 30 live spell defs across 13 categories, 3 family templates (`projectile` / `dot-applier` / `buff-self`); counter-spells in two flavours (`ward` negate, `reflect-shield` reflect)
 - Bots fully routed: parsed at `PLAYER_AI_ENTERED`, tracked in a `bots` slice, on the grid at round-start, valid spell targets for random-other / AoE
-- 197 unit tests across 19 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, **spell-family builders + parametric variant invariants**
+- Retention sweep keeps PositionLog/CombatLog/LootDrop growth bounded (30-day default windows, hourly batched DELETE)
+- 205 unit tests across 20 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, spell-family builders + parametric variant invariants, **retention sweep batched DELETE / iteration cap / per-table cutoff**
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -545,25 +594,26 @@ Files added / modified:
 
 ## Pending — Phase 2 detail
 
-### CP12 — TBD (candidates)
+### Upcoming CPs
 
-- **Retention sweep job.** PositionLog, CombatLog, and LootDrop grow
-  without bound; a sweep job + per-table retention windows (e.g. 30
-  days hot, archive thereafter) keeps query times bounded.
-- **Replay-viewer read API.** Small read-only Node service that exposes
-  `GET /replay?from=&to=&player=` joining `PositionLog` + `CombatLog`.
-  Frontend comes later; the API is the wire-format pin.
-- **Loot analytics view.** Materialised view over `LootDrop` exposing
-  `hit_rate_by_level` so balance tuning is a `SELECT *` away rather
-  than a fresh GROUP BY every time.
-- **Second family wave.** CP11 seeded 3 families. The roadmap calls out
-  `mobility-dash`, `mobility-blink`, `heal-self`, `cc-applier`,
+User picked the order for the next four: CP13 bot autocaster → CP14
+replay-viewer read API → CP15 loot analytics view → CP16 second family
+wave.
+
+- **Bot autocaster (CP13).** Bots are now valid targets but they can't
+  *cast* anything. A minimal "bot autocaster" tick that occasionally
+  fires a random no-mana spell would make multiplayer test runs much
+  more lively.
+- **Replay-viewer read API (CP14).** Small read-only Node service that
+  exposes `GET /replay?from=&to=&player=` joining `PositionLog` +
+  `CombatLog`. Frontend comes later; the API is the wire-format pin.
+- **Loot analytics view (CP15).** Materialised view over `LootDrop`
+  exposing `hit_rate_by_level` so balance tuning is a `SELECT *` away
+  rather than a fresh GROUP BY every time.
+- **Second family wave (CP16).** CP11 seeded 3 families. The roadmap
+  calls out `mobility-dash`, `mobility-blink`, `heal-self`, `cc-applier`,
   `summon-decoy` as the next templates. Each adds 3–5 variants and
   pushes the catalog past 50 spells.
-- **Bot AI behaviour patches.** Bots are now valid targets but they
-  can't *cast* anything. A minimal "bot autocaster" tick that
-  occasionally fires a random no-mana spell would make multiplayer
-  test runs much more lively.
 
 ---
 
@@ -623,7 +673,7 @@ cd /Users/aaditya/Desktop/Work/neonquest/hq
 
 # State check
 git log --oneline                 # last commit
-npm test                          # expect 197 passing
+npm test                          # expect 205 passing
 docker compose ps                 # is anything still running?
 
 # Read in order of priority
@@ -631,11 +681,11 @@ cat PROGRESS.md                   # this file — what & next
 cat STATUS.md                     # how the code/runtime is structured
 cat neonquest_roadmap.md          # why the design is shaped this way
 
-# Resume by deciding CP12
+# Resume by deciding CP13
 # (see "Pending — Phase 2 detail" for the candidate set)
 ```
 
-After CP12 lands, update this file's "Done" section, move CP12's "Pending" entry above the line, and pick the next pending CP.
+After CP13 lands, update this file's "Done" section, move CP13's "Pending" entry above the line, and pick the next pending CP.
 
 ---
 

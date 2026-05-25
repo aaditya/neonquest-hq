@@ -25,6 +25,7 @@ import { registerManaTicker } from "./game/mana.js";
 import { registerStatusTicker } from "./game/status/tick.js";
 import { registerLootTicker } from "./game/loot/anchors.js";
 import { registerPositionLogFlusher, flush as flushPositionLog } from "./game/position-log/index.js";
+import { registerRetentionSweeper } from "./game/retention/index.js";
 import { start as startTick, stop as stopTick } from "./runtime/tick.js";
 import { registerQueueFlusher } from "./armagetron/queue.js";
 
@@ -99,6 +100,7 @@ async function main(): Promise<void> {
   registerStatusTicker();
   registerLootTicker();
   registerPositionLogFlusher();
+  registerRetentionSweeper();
   startTick();
 
   // Phase 0 probe: capture every raw ladderlog line to a sibling log file
