@@ -17,7 +17,7 @@ This document is the snapshot — what's built, what's pending, how to run it. U
 | DB | Postgres 16 via Prisma 5 | Single-file schema + migrations folder |
 | Logger | Winston | File transport at `logs/neonquest.log` (host-mounted) + stderr |
 | Orchestration | Docker Compose | `armagetron` + `postgres` services |
-| Tests | Vitest | 215 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry + family templates, visual language, cast/counter pipeline, HMAC signing, useItem flow, loot drop-table + anchors + telemetry, position-log sampling/flush, bot session lifecycle, retention sweep, bot autocast pipeline |
+| Tests | Vitest | 234 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry + family templates, visual language, cast/counter pipeline, HMAC signing, useItem flow, loot drop-table + anchors + telemetry, position-log sampling/flush, bot session lifecycle, retention sweep, bot autocast pipeline, replay read API |
 
 **Stack rationale lives in** `/Users/aaditya/.claude/projects/-Users-aaditya/memory/decisions.md`.
 
@@ -162,6 +162,12 @@ Each is an incremental milestone off the MVP. None block each other.
 
 Newest first. Each entry summarizes a session.
 
+- **Phase 2 CP14: replay-viewer read API**
+  - Sibling Node process at `src/replay-api/`. Exposes `GET /replay?from=&to=&player=&limit=` returning joined PositionLog + CombatLog over the time window. `GET /health` for liveness. Wire format pinned in `src/replay-api/types.ts` so a future frontend can depend on a stable shape.
+  - Why a separate process: the main script's stdout is reserved for Armagetron console commands. HTTP framework noise on stdout would corrupt the engine command stream. Sibling process, same Postgres + Prisma client.
+  - Node built-in `http` (no Express). Two parallel `findMany`s (no SQL UNION); the consumer interleaves client-side. Player filter, when set, applies to both `PositionLog.playerAuth` and `CombatLog.caster`. Limit defaults to 10k and clamps at 50k.
+  - `npm run replay-api` / `npm run dev:replay-api` scripts. Auto-start guard so importing the file in tests doesn't bind a port.
+  - 19 new tests (`tests/replay-api.test.ts`): 10 parse cases, 5 handler cases, 4 live-HTTP integration cases on an ephemeral port; 234 total.
 - **Phase 2 CP13: bot autocaster**
   - New `castAsBot(name, spellId, level?)` in `src/game/spells/cast.ts` runs the same two-phase pipeline as humans (validate → cast window → resolve) without touching the DB. No `getPlayer` / `setMana` calls — bots have no Player row. Synthetic level (default 100, ~2.7s cast windows) is the only knob.
   - `src/game/bot-autocaster/` walks the `bots` slice on a configurable interval (`BOT_AUTOCAST_INTERVAL_MS`, default 5s) and rolls per-bot `BOT_AUTOCAST_CHANCE` (default 0.3). Hits pick from a curated 9-spell allowlist (projectiles, dots, single-target CC, self-buffs — counter spells deliberately excluded since they need a reactive trigger).

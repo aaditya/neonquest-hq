@@ -7,7 +7,9 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
+    "replay-api": "node dist/replay-api/server.js",
     "dev": "tsx watch src/index.ts",
+    "dev:replay-api": "tsx watch src/replay-api/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP13. 30 live spells across 3 family templates, retention sweep, bots can now autocast, 215 unit tests passing. Ready to begin CP14.
+**Where we are right now**: Phase 2 complete through CP14. 30 live spells across 3 family templates, retention sweep, bot autocast, replay read API, 234 unit tests passing. Ready to begin CP15.
 
 ---
 
@@ -43,6 +43,60 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP14 — Replay-viewer read API (landed)
+
+Wire-format pin for the Phase 3 frontend scrubber. A small HTTP service
+(`src/replay-api/`) exposes `GET /replay?from=&to=&player=&limit=`
+returning joined PositionLog + CombatLog rows over the time window.
+
+Why a separate process and not a route on the main script: the main
+process's stdout is reserved for Armagetron console commands. Any HTTP
+framework noise on stdout would be interpreted as a "command FOO
+unknown" by the engine. Sibling process, same Postgres, same Prisma
+client.
+
+Wire format (`src/replay-api/types.ts`):
+
+- `ReplayResponse { from, to, player, positions[], casts[] }` — ISO-8601
+  string timestamps, raw Armagetron-grid float coordinates,
+  `CastResult` enum carried as a plain string (avoids coupling clients
+  to our Prisma generated types).
+- Per-table cap (`limit`) defaults to 10_000 and clamps at 50_000.
+
+Modules:
+
+- `parse.ts` — pure `URLSearchParams → ParseResult` validator. Rejects
+  missing `from` / `to`, unparseable dates, `from >= to`, empty `player`
+  (frontend bug — fail fast), non-positive `limit`. Clamps `limit` to
+  `MAX_LIMIT`.
+- `handlers.ts` — two parallel Prisma `findMany`s (no SQL UNION; the
+  consumer interleaves client-side). When `player` is set, it filters
+  both `PositionLog.playerAuth` and `CombatLog.caster`. Both queries
+  share `at: { gte: from, lt: to }` and `take: limit`.
+- `server.ts` — Node built-in `http` (no Express). Two endpoints:
+  `/replay` and `/health`. JSON responses with the
+  `application/json; charset=utf-8` header. SIGINT/SIGTERM closes the
+  listener and disconnects Prisma. Auto-starts only when invoked as
+  the entry script.
+
+Scripts (`package.json`):
+
+- `npm run replay-api` — `node dist/replay-api/server.js`
+- `npm run dev:replay-api` — `tsx watch src/replay-api/server.ts`
+
+Tests (`tests/replay-api.test.ts`, 19 tests):
+
+- 10 `parseReplayQuery` cases: missing/invalid `from`/`to`, `from>=to`,
+  empty / non-empty `player`, negative `limit`, clamp to `MAX_LIMIT`,
+  default `limit`, `player: null` when absent.
+- 5 `getReplay` cases: wire-shaped response with both tables, player
+  filter applied to both `playerAuth` and `caster`, no filter when
+  `player: null`, `limit` forwarded to both `take`s, null preservation
+  on optional `CombatLog` columns.
+- 4 HTTP integration cases (ephemeral port + `http.request`):
+  `/health` → 200, valid `/replay` → 200 with wire shape, invalid
+  `/replay` → 400 + reason, unknown path → 404.
 
 #### CP13 — Bot autocaster (landed)
 
@@ -617,7 +671,8 @@ Files added / modified:
 | **CP11** | ✅ Done | Family templates + second content sprint — three parametric `SpellFamily` builders (`projectile`, `dot-applier`, `buff-self`) seed the path from 30 to 2000 spells. Refactor `bolt`, `hex-of-decay`, `dash`, `bulwark`, `phase-shift` to use them. Ship 11 new variants. Catalog 19 → 30 spells; every new spell is a 7–13 line config call. `buff-self` proves families can take category as a per-variant param (overclock → buff/mobility, warded → defense, phased → phasing). 16 new tests. |
 | **CP12** | ✅ Done | Retention sweep — `src/game/retention/` runs hourly on the unified tick loop, deleting PositionLog/CombatLog/LootDrop rows past per-table retention windows. Batched DELETEs via `$executeRaw` with a `LIMIT` subquery; iteration cap bounds per-sweep work. Env-driven knobs for days-per-table + interval + batch size. Whitelisted tables only. 8 new tests. |
 | **CP13** | ✅ Done | Bot autocaster — new `castAsBot` in `cast.ts` (no DB lookup, synthetic level, bypasses mana — still runs the full cast/counter pipeline). `src/game/bot-autocaster/` walks the `bots` slice on a ticker, rolls per-bot chance, picks from a curated 9-spell allowlist. Env-tunable interval/chance/level. Counter spells excluded; bot casts are countersable by humans. 10 new tests. |
-| CP14 | ⬜ Next | Replay-viewer read API — small read-only Node service exposing `GET /replay?from=&to=&player=` joining `PositionLog` + `CombatLog`. Pins the wire format ahead of the Phase 3 frontend. |
+| **CP14** | ✅ Done | Replay-viewer read API — sibling Node process exposes `GET /replay?from=&to=&player=&limit=` joining `PositionLog` + `CombatLog` over the window. Wire format pinned in `types.ts`. Pure `parseReplayQuery` validator + parallel Prisma `findMany`s in `handlers.ts`. Node built-in `http` server (no framework). `/health` endpoint. `npm run replay-api` / `npm run dev:replay-api` scripts. 19 new tests (parse + handler + HTTP integration). |
+| CP15 | ⬜ Next | Loot analytics view — materialised view over `LootDrop` exposing `hit_rate_by_level` (and per-item + per-anchor variants). Prisma migration; refresh strategy. |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -636,9 +691,10 @@ Files added / modified:
 - 9 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`, `position_log`, `loot_drop`
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
 - 30 live spell defs across 13 categories, 3 family templates (`projectile` / `dot-applier` / `buff-self`); counter-spells in two flavours (`ward` negate, `reflect-shield` reflect)
-- Bots fully routed: parsed at `PLAYER_AI_ENTERED`, tracked in a `bots` slice, on the grid at round-start, valid spell targets for random-other / AoE, **and now initiators via the autocaster** (curated 9-spell allowlist, cast/counter pipeline visible to humans)
+- Bots fully routed: parsed at `PLAYER_AI_ENTERED`, tracked in a `bots` slice, on the grid at round-start, valid spell targets for random-other / AoE, and initiators via the autocaster (curated 9-spell allowlist, cast/counter pipeline visible to humans)
 - Retention sweep keeps PositionLog/CombatLog/LootDrop growth bounded (30-day default windows, hourly batched DELETE)
-- 215 unit tests across 21 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, spell-family builders + parametric variant invariants, retention sweep batched DELETE / iteration cap / per-table cutoff, **bot autocast pipeline (no DB lookup) + ticker selection / cooldown gating**
+- Replay read API (`src/replay-api/`) — sibling Node process; `/replay?from=&to=&player=&limit=` returns joined PositionLog + CombatLog; wire format pinned ahead of frontend
+- 234 unit tests across 22 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, spell-family builders + parametric variant invariants, retention sweep batched DELETE / iteration cap / per-table cutoff, bot autocast pipeline (no DB lookup) + ticker selection / cooldown gating, **replay-api parse + handler + live HTTP integration**
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -648,12 +704,8 @@ Files added / modified:
 
 ### Upcoming CPs
 
-Remaining order: CP14 replay-viewer read API → CP15 loot analytics
-view → CP16 second family wave.
+Remaining: CP15 loot analytics view → CP16 second family wave.
 
-- **Replay-viewer read API (CP14).** Small read-only Node service that
-  exposes `GET /replay?from=&to=&player=` joining `PositionLog` +
-  `CombatLog`. Frontend comes later; the API is the wire-format pin.
 - **Loot analytics view (CP15).** Materialised view over `LootDrop`
   exposing `hit_rate_by_level` so balance tuning is a `SELECT *` away
   rather than a fresh GROUP BY every time.
@@ -720,7 +772,7 @@ cd /Users/aaditya/Desktop/Work/neonquest/hq
 
 # State check
 git log --oneline                 # last commit
-npm test                          # expect 215 passing
+npm test                          # expect 234 passing
 docker compose ps                 # is anything still running?
 
 # Read in order of priority
@@ -728,11 +780,11 @@ cat PROGRESS.md                   # this file — what & next
 cat STATUS.md                     # how the code/runtime is structured
 cat neonquest_roadmap.md          # why the design is shaped this way
 
-# Resume by deciding CP14
+# Resume by deciding CP15
 # (see "Pending — Phase 2 detail" for the candidate set)
 ```
 
-After CP14 lands, update this file's "Done" section, move CP14's "Pending" entry above the line, and pick the next pending CP.
+After CP15 lands, update this file's "Done" section, move CP15's "Pending" entry above the line, and pick the next pending CP.
 
 ---
 
