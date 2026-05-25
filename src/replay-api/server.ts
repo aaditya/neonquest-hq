@@ -18,6 +18,11 @@ import { log } from "../log.js";
 import { prisma } from "../db/client.js";
 import { parseReplayQuery } from "./parse.js";
 import { getReplay } from "./handlers.js";
+import {
+  getDropRateByLevel,
+  getDropsPerAnchor,
+  getDropsPerItemByLevel,
+} from "../game/loot-analytics/index.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" } as const;
 
@@ -48,6 +53,19 @@ export function createServer(): http.Server {
         }
         const body = await getReplay(parsed.query);
         writeJson(res, 200, body);
+        return;
+      }
+
+      if (req.method === "GET" && u.pathname === "/loot-analytics") {
+        // Three materialised views fetched in parallel. They refresh on
+        // a 10-minute ticker by default (CP15); a hit here doesn't
+        // trigger a refresh — query the latest snapshot.
+        const [dropRate, perItem, perAnchor] = await Promise.all([
+          getDropRateByLevel(),
+          getDropsPerItemByLevel(),
+          getDropsPerAnchor(),
+        ]);
+        writeJson(res, 200, { dropRateByLevel: dropRate, dropsPerItemByLevel: perItem, dropsPerAnchor: perAnchor });
         return;
       }
 

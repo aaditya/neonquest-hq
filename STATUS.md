@@ -17,7 +17,7 @@ This document is the snapshot — what's built, what's pending, how to run it. U
 | DB | Postgres 16 via Prisma 5 | Single-file schema + migrations folder |
 | Logger | Winston | File transport at `logs/neonquest.log` (host-mounted) + stderr |
 | Orchestration | Docker Compose | `armagetron` + `postgres` services |
-| Tests | Vitest | 234 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry + family templates, visual language, cast/counter pipeline, HMAC signing, useItem flow, loot drop-table + anchors + telemetry, position-log sampling/flush, bot session lifecycle, retention sweep, bot autocast pipeline, replay read API |
+| Tests | Vitest | 240 unit tests covering parser, command emitter, queue, tick, scaling, level math, crafting, status engine, spell registry + family templates, visual language, cast/counter pipeline, HMAC signing, useItem flow, loot drop-table + anchors + telemetry, position-log sampling/flush, bot session lifecycle, retention sweep, bot autocast pipeline, replay read API, loot analytics views |
 
 **Stack rationale lives in** `/Users/aaditya/.claude/projects/-Users-aaditya/memory/decisions.md`.
 
@@ -162,6 +162,12 @@ Each is an incremental milestone off the MVP. None block each other.
 
 Newest first. Each entry summarizes a session.
 
+- **Phase 2 CP15: loot analytics views**
+  - Three Postgres materialised views over `LootDrop` (migration `20260525090000_loot_analytics`): `loot_drop_rate_by_level`, `loot_drops_per_item_by_level`, `loot_drops_per_anchor`. Each has a unique index for non-blocking `REFRESH MATERIALIZED VIEW CONCURRENTLY`.
+  - `src/game/loot-analytics/index.ts` exposes typed `$queryRaw` helpers that coerce Postgres `bigint` counts to JS `number` at the boundary (JSON.stringify chokes on BigInt).
+  - Refresh ticker (default every 10 min, `LOOT_ANALYTICS_REFRESH_MS`) issues `REFRESH ... CONCURRENTLY` per view in sequence; a failure on one view logs and continues so the others still refresh.
+  - New `GET /loot-analytics` endpoint on the replay API returns all three datasets in parallel (latest snapshot — does not force a refresh).
+  - 6 new tests (`tests/loot-analytics.test.ts`); 240 total.
 - **Phase 2 CP14: replay-viewer read API**
   - Sibling Node process at `src/replay-api/`. Exposes `GET /replay?from=&to=&player=&limit=` returning joined PositionLog + CombatLog over the time window. `GET /health` for liveness. Wire format pinned in `src/replay-api/types.ts` so a future frontend can depend on a stable shape.
   - Why a separate process: the main script's stdout is reserved for Armagetron console commands. HTTP framework noise on stdout would corrupt the engine command stream. Sibling process, same Postgres + Prisma client.

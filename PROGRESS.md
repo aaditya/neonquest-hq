@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP14. 30 live spells across 3 family templates, retention sweep, bot autocast, replay read API, 234 unit tests passing. Ready to begin CP15.
+**Where we are right now**: Phase 2 complete through CP15. 30 live spells across 3 family templates, retention sweep, bot autocast, replay read API, loot analytics materialised views, 240 unit tests passing. Ready to begin CP16.
 
 ---
 
@@ -43,6 +43,59 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP15 — Loot analytics view (landed)
+
+Three Postgres materialised views over `LootDrop`, exposed both as
+typed helpers and as a `GET /loot-analytics` endpoint on the replay API.
+
+Views (migration `20260525090000_loot_analytics`):
+
+- `loot_drop_rate_by_level (player_level, attempts, drops, hit_rate)` —
+  the canonical "is the decay curve healthy?" dataset. `hit_rate` is
+  `COUNT(defId)::float / COUNT(*)` (uses CP9's deliberate empty-roll
+  rows in the denominator).
+- `loot_drops_per_item_by_level (def_id, player_level, appearances)` —
+  drop incidence per item per level. Spots items that overperform or
+  never appear at a given level band.
+- `loot_drops_per_anchor (anchor_id, visits, pickups, hit_rate, avg_player_level)` —
+  per-anchor traffic + average visitor level. Catches hot spots / dead
+  spots on the map.
+
+Each view has a unique index (required for non-blocking
+`REFRESH MATERIALIZED VIEW CONCURRENTLY`).
+
+Module (`src/game/loot-analytics/index.ts`):
+
+- `getDropRateByLevel()`, `getDropsPerItemByLevel()`, `getDropsPerAnchor()`
+  — typed `$queryRaw` helpers. Each coerces Postgres `bigint` counts to
+  plain JS `number` at the boundary (JSON.stringify rejects BigInt).
+- `refreshAll()` — issues `REFRESH MATERIALIZED VIEW CONCURRENTLY` for
+  each view in sequence. A failure on one view logs and continues; the
+  others still refresh. View names come from a `const` array — no
+  dynamic interpolation of identifiers.
+- `registerLootAnalyticsRefresh()` — schedules `refreshAll` on the
+  unified tick loop (default every 10 min via
+  `LOOT_ANALYTICS_REFRESH_MS`; `LOOT_ANALYTICS_ENABLED=0` skips
+  registration).
+
+Replay API (`src/replay-api/server.ts`):
+
+- New `GET /loot-analytics` returns `{ dropRateByLevel, dropsPerItemByLevel, dropsPerAnchor }`
+  in one response. Three views fetched in parallel; reads the last
+  refreshed snapshot (does not force a refresh on the hit).
+
+Wiring (`src/index.ts`): boot adds `registerLootAnalyticsRefresh()` after
+the autocaster.
+
+Tests (`tests/loot-analytics.test.ts`, 6 tests):
+
+- BigInt → number coercion on each view's count columns.
+- Each query helper hits the correct view name in its SQL.
+- `refreshAll` issues exactly one `REFRESH ... CONCURRENTLY` per view
+  in canonical order.
+- A failed refresh on view 1 doesn't block views 2 and 3 from
+  refreshing.
 
 #### CP14 — Replay-viewer read API (landed)
 
@@ -672,7 +725,8 @@ Files added / modified:
 | **CP12** | ✅ Done | Retention sweep — `src/game/retention/` runs hourly on the unified tick loop, deleting PositionLog/CombatLog/LootDrop rows past per-table retention windows. Batched DELETEs via `$executeRaw` with a `LIMIT` subquery; iteration cap bounds per-sweep work. Env-driven knobs for days-per-table + interval + batch size. Whitelisted tables only. 8 new tests. |
 | **CP13** | ✅ Done | Bot autocaster — new `castAsBot` in `cast.ts` (no DB lookup, synthetic level, bypasses mana — still runs the full cast/counter pipeline). `src/game/bot-autocaster/` walks the `bots` slice on a ticker, rolls per-bot chance, picks from a curated 9-spell allowlist. Env-tunable interval/chance/level. Counter spells excluded; bot casts are countersable by humans. 10 new tests. |
 | **CP14** | ✅ Done | Replay-viewer read API — sibling Node process exposes `GET /replay?from=&to=&player=&limit=` joining `PositionLog` + `CombatLog` over the window. Wire format pinned in `types.ts`. Pure `parseReplayQuery` validator + parallel Prisma `findMany`s in `handlers.ts`. Node built-in `http` server (no framework). `/health` endpoint. `npm run replay-api` / `npm run dev:replay-api` scripts. 19 new tests (parse + handler + HTTP integration). |
-| CP15 | ⬜ Next | Loot analytics view — materialised view over `LootDrop` exposing `hit_rate_by_level` (and per-item + per-anchor variants). Prisma migration; refresh strategy. |
+| **CP15** | ✅ Done | Loot analytics views — three Postgres materialised views over `LootDrop`: drop rate by level, drops per item × level, drops per anchor. Unique indexes for `REFRESH ... CONCURRENTLY`. Typed `$queryRaw` helpers with bigint→number coercion. Refresh ticker (default 10 min) + new `GET /loot-analytics` endpoint on the replay API. 6 new tests. |
+| CP16 | ⬜ Next | Second family wave — CP11 seeded 3 families; roadmap calls out `mobility-dash` / `mobility-blink` / `heal-self` / `cc-applier` / `summon-decoy` next. Each adds 3–5 variants; pushes catalog past 50 spells. |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -693,8 +747,9 @@ Files added / modified:
 - 30 live spell defs across 13 categories, 3 family templates (`projectile` / `dot-applier` / `buff-self`); counter-spells in two flavours (`ward` negate, `reflect-shield` reflect)
 - Bots fully routed: parsed at `PLAYER_AI_ENTERED`, tracked in a `bots` slice, on the grid at round-start, valid spell targets for random-other / AoE, and initiators via the autocaster (curated 9-spell allowlist, cast/counter pipeline visible to humans)
 - Retention sweep keeps PositionLog/CombatLog/LootDrop growth bounded (30-day default windows, hourly batched DELETE)
-- Replay read API (`src/replay-api/`) — sibling Node process; `/replay?from=&to=&player=&limit=` returns joined PositionLog + CombatLog; wire format pinned ahead of frontend
-- 234 unit tests across 22 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, spell-family builders + parametric variant invariants, retention sweep batched DELETE / iteration cap / per-table cutoff, bot autocast pipeline (no DB lookup) + ticker selection / cooldown gating, **replay-api parse + handler + live HTTP integration**
+- Replay read API (`src/replay-api/`) — sibling Node process; `/replay?from=&to=&player=&limit=` returns joined PositionLog + CombatLog; `/loot-analytics` returns the three materialised-view datasets; wire format pinned ahead of frontend
+- 10 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`, `position_log`, `loot_drop`, `loot_analytics`
+- 240 unit tests across 23 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, spell-family builders + parametric variant invariants, retention sweep batched DELETE / iteration cap / per-table cutoff, bot autocast pipeline (no DB lookup) + ticker selection / cooldown gating, replay-api parse + handler + live HTTP integration, **loot-analytics bigint coercion + view-name dispatch + refresh fault-tolerance**
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -704,11 +759,8 @@ Files added / modified:
 
 ### Upcoming CPs
 
-Remaining: CP15 loot analytics view → CP16 second family wave.
+Remaining: CP16 second family wave.
 
-- **Loot analytics view (CP15).** Materialised view over `LootDrop`
-  exposing `hit_rate_by_level` so balance tuning is a `SELECT *` away
-  rather than a fresh GROUP BY every time.
 - **Second family wave (CP16).** CP11 seeded 3 families. The roadmap
   calls out `mobility-dash`, `mobility-blink`, `heal-self`, `cc-applier`,
   `summon-decoy` as the next templates. Each adds 3–5 variants and
@@ -772,7 +824,7 @@ cd /Users/aaditya/Desktop/Work/neonquest/hq
 
 # State check
 git log --oneline                 # last commit
-npm test                          # expect 234 passing
+npm test                          # expect 240 passing
 docker compose ps                 # is anything still running?
 
 # Read in order of priority
@@ -780,11 +832,11 @@ cat PROGRESS.md                   # this file — what & next
 cat STATUS.md                     # how the code/runtime is structured
 cat neonquest_roadmap.md          # why the design is shaped this way
 
-# Resume by deciding CP15
+# Resume by deciding CP16
 # (see "Pending — Phase 2 detail" for the candidate set)
 ```
 
-After CP15 lands, update this file's "Done" section, move CP15's "Pending" entry above the line, and pick the next pending CP.
+After CP16 lands, update this file's "Done" section, move CP16's "Pending" entry above the line, and pick the next pending CP.
 
 ---
 
