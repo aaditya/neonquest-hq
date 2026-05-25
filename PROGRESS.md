@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP12. 30 live spells across 3 family templates, retention sweep landing in place, 205 unit tests passing. Ready to begin CP13.
+**Where we are right now**: Phase 2 complete through CP13. 30 live spells across 3 family templates, retention sweep, bots can now autocast, 215 unit tests passing. Ready to begin CP14.
 
 ---
 
@@ -43,6 +43,57 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP13 — Bot autocaster (landed)
+
+Bots became valid spell *targets* in CP10. CP13 makes them initiators
+too. A periodic ticker walks the `bots` slice, rolls a per-bot chance,
+and on hit picks a random spell from a curated allowlist and pushes it
+through `castAsBot` — a new entry point in `cast.ts` that bypasses the
+human `getPlayer` / `setMana` calls but otherwise runs the full
+cast/counter pipeline.
+
+`castAsBot` in `src/game/spells/cast.ts`:
+
+- No DB lookup; treats the caster as having synthetic level (default 100)
+  and uncapped mana.
+- Still runs `validateCast` with on-grid / silenced / cooldown /
+  already-casting gates. Failed validation is silent (bots don't chat
+  rejection reasons).
+- Same cast-window pipeline as humans: registers an `ActiveCast`, emits
+  the broadcast announce so humans can see "bot is casting X...",
+  schedules `resolveActiveCast(id)` at `now + castTimeMs`. Counter
+  spells from humans can intercept a bot cast normally.
+- `level` parameter controls scaled cast time only — bots don't level up.
+  Default 100 ≈ 2.7s windows.
+
+Autocaster module (`src/game/bot-autocaster/index.ts`):
+
+- Env config: `BOT_AUTOCAST_ENABLED` (`1`/`0`, default `1`),
+  `BOT_AUTOCAST_INTERVAL_MS` (default 5000), `BOT_AUTOCAST_CHANCE`
+  (default 0.3), `BOT_AUTOCAST_LEVEL` (default 100).
+- Curated `BOT_SPELLS` allowlist: `dart`, `bolt`, `shard`, `hex-of-decay`,
+  `mana-blight`, `snare`, `dash`, `iron-skin`, `bulwark`. Excludes
+  counter spells (need reactive triggering) and gated late-game spells.
+- `autocastTick()` is exported so tests drive it without the tick loop.
+  Random source (`Math.random`) is swappable via `_setRandom` for
+  deterministic tests.
+- `registerBotAutocaster()` schedules the tick on the unified loop;
+  disabled mode skips registration.
+
+Wiring (`src/index.ts`): boot registers the autocaster after the
+retention sweeper and before `startTick()`.
+
+Tests (`tests/bot-autocaster.test.ts`, 10 tests):
+
+- `castAsBot` never calls `getPlayer` / `setMana` (mock fails loud).
+- Off-grid / unknown-spell / silenced / cooldown rejections are silent
+  (no CombatLog row, no chat).
+- `autocastTick` with no bots is a no-op (random source not even queried).
+- `chance = 0` → never casts; `chance = 1` with seeded rolls → both bots
+  initiate. Cooldown blocks the immediate re-roll on the next tick.
+- Curated allowlist excludes counter spells; every id resolves in the
+  registry (no stale references).
 
 #### CP12 — Retention sweep (landed)
 
@@ -565,7 +616,8 @@ Files added / modified:
 | **CP10** | ✅ Done | Bot-on-grid wiring — new `PLAYER_AI_ENTERED` parser + `onBotEntered` mirrors humans into a separate `bots` slice (no DB row, no XP/loot path). `onGrid` now refills from both rosters at ROUND_STARTED; random-other / AoE targeting picks bots. Existing `active.has` guards keep bots out of all human-only paths unchanged. 8 new tests. |
 | **CP11** | ✅ Done | Family templates + second content sprint — three parametric `SpellFamily` builders (`projectile`, `dot-applier`, `buff-self`) seed the path from 30 to 2000 spells. Refactor `bolt`, `hex-of-decay`, `dash`, `bulwark`, `phase-shift` to use them. Ship 11 new variants. Catalog 19 → 30 spells; every new spell is a 7–13 line config call. `buff-self` proves families can take category as a per-variant param (overclock → buff/mobility, warded → defense, phased → phasing). 16 new tests. |
 | **CP12** | ✅ Done | Retention sweep — `src/game/retention/` runs hourly on the unified tick loop, deleting PositionLog/CombatLog/LootDrop rows past per-table retention windows. Batched DELETEs via `$executeRaw` with a `LIMIT` subquery; iteration cap bounds per-sweep work. Env-driven knobs for days-per-table + interval + batch size. Whitelisted tables only. 8 new tests. |
-| CP13 | ⬜ Next | Bot autocaster — bots are now valid spell targets but can't cast. Minimal tick that occasionally fires a random no-mana spell from each bot would make multiplayer test runs much more lively without engine work. |
+| **CP13** | ✅ Done | Bot autocaster — new `castAsBot` in `cast.ts` (no DB lookup, synthetic level, bypasses mana — still runs the full cast/counter pipeline). `src/game/bot-autocaster/` walks the `bots` slice on a ticker, rolls per-bot chance, picks from a curated 9-spell allowlist. Env-tunable interval/chance/level. Counter spells excluded; bot casts are countersable by humans. 10 new tests. |
+| CP14 | ⬜ Next | Replay-viewer read API — small read-only Node service exposing `GET /replay?from=&to=&player=` joining `PositionLog` + `CombatLog`. Pins the wire format ahead of the Phase 3 frontend. |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -584,9 +636,9 @@ Files added / modified:
 - 9 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`, `position_log`, `loot_drop`
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
 - 30 live spell defs across 13 categories, 3 family templates (`projectile` / `dot-applier` / `buff-self`); counter-spells in two flavours (`ward` negate, `reflect-shield` reflect)
-- Bots fully routed: parsed at `PLAYER_AI_ENTERED`, tracked in a `bots` slice, on the grid at round-start, valid spell targets for random-other / AoE
+- Bots fully routed: parsed at `PLAYER_AI_ENTERED`, tracked in a `bots` slice, on the grid at round-start, valid spell targets for random-other / AoE, **and now initiators via the autocaster** (curated 9-spell allowlist, cast/counter pipeline visible to humans)
 - Retention sweep keeps PositionLog/CombatLog/LootDrop growth bounded (30-day default windows, hourly batched DELETE)
-- 205 unit tests across 20 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, spell-family builders + parametric variant invariants, **retention sweep batched DELETE / iteration cap / per-table cutoff**
+- 215 unit tests across 21 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, spell-family builders + parametric variant invariants, retention sweep batched DELETE / iteration cap / per-table cutoff, **bot autocast pipeline (no DB lookup) + ticker selection / cooldown gating**
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -596,14 +648,9 @@ Files added / modified:
 
 ### Upcoming CPs
 
-User picked the order for the next four: CP13 bot autocaster → CP14
-replay-viewer read API → CP15 loot analytics view → CP16 second family
-wave.
+Remaining order: CP14 replay-viewer read API → CP15 loot analytics
+view → CP16 second family wave.
 
-- **Bot autocaster (CP13).** Bots are now valid targets but they can't
-  *cast* anything. A minimal "bot autocaster" tick that occasionally
-  fires a random no-mana spell would make multiplayer test runs much
-  more lively.
 - **Replay-viewer read API (CP14).** Small read-only Node service that
   exposes `GET /replay?from=&to=&player=` joining `PositionLog` +
   `CombatLog`. Frontend comes later; the API is the wire-format pin.
@@ -673,7 +720,7 @@ cd /Users/aaditya/Desktop/Work/neonquest/hq
 
 # State check
 git log --oneline                 # last commit
-npm test                          # expect 205 passing
+npm test                          # expect 215 passing
 docker compose ps                 # is anything still running?
 
 # Read in order of priority
@@ -681,11 +728,11 @@ cat PROGRESS.md                   # this file — what & next
 cat STATUS.md                     # how the code/runtime is structured
 cat neonquest_roadmap.md          # why the design is shaped this way
 
-# Resume by deciding CP13
+# Resume by deciding CP14
 # (see "Pending — Phase 2 detail" for the candidate set)
 ```
 
-After CP13 lands, update this file's "Done" section, move CP13's "Pending" entry above the line, and pick the next pending CP.
+After CP14 lands, update this file's "Done" section, move CP14's "Pending" entry above the line, and pick the next pending CP.
 
 ---
 

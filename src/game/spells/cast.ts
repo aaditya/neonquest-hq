@@ -377,3 +377,74 @@ export async function cast(name: string, spellId: string): Promise<void> {
   // before cast() returns.
   await resolveActiveCast(id);
 }
+
+/**
+ * Bot cast path (CP13). Bots have no Player row, so the human cast()
+ * pipeline's DB lookup + mana deduction don't apply. Same two-phase
+ * pipeline otherwise: cooldown / on-grid / silenced / already-casting
+ * gates, cast window with counter visibility, resolve.
+ *
+ * `level` controls scaled cast time only — bots don't level up. Default
+ * 100 puts cast times around 2.7s, snappy enough that bots feel reactive
+ * without being un-counter-able.
+ *
+ * Rejection paths are silent (no chat noise, no CombatLog row). Bots that
+ * can't cast right now just skip this attempt; the autocaster will try
+ * them again later.
+ */
+export async function castAsBot(name: string, spellId: string, level = 100): Promise<void> {
+  const startedAt = Date.now();
+  const spell = getSpell(spellId);
+  if (!spell) return;
+
+  const nowSec = Date.now() / 1000;
+  const gates = gatesFor(name);
+
+  const v = validateCast({
+    spell,
+    player: { level, mana: Number.MAX_SAFE_INTEGER },
+    cooldownExpiresAt: cooldownExpiresAt(name, spellId),
+    nowSec,
+    isOnGrid: onGrid.has(name),
+    silenced: !!gates.cantCast,
+    effectiveManaCost: 0,
+    alreadyCasting: !!active.getActiveForCaster(name),
+  });
+  if (!v.ok) return;
+
+  setCooldown(name, spellId, nowSec + spell.cooldownSec);
+
+  const target = resolveTarget(spell.targeting, name);
+  if (target.kind === "none") return;
+
+  const castTimeMs = effectiveCastTimeMs(spell, level);
+  const nowMs = Date.now();
+  const interruptUntilMs = nowMs + castTimeMs * 0.4;
+  const resolveAtMs = nowMs + castTimeMs;
+  const id = active.nextCastId(name);
+
+  active.register({
+    id,
+    caster: name,
+    casterLevel: level,
+    spell,
+    target,
+    startedAtMs: startedAt,
+    resolveAtMs,
+    interruptUntilMs,
+    castTimeMs,
+    status: "pending",
+  });
+
+  if (castTimeMs > 0) {
+    say(info(`${nameC(name)} is casting ${spellC(spell.id)}...`));
+    setTimeout(() => {
+      resolveActiveCast(id).catch((e: unknown) => {
+        log.error("resolve error", { id, err: String(e) });
+      });
+    }, castTimeMs).unref();
+    return;
+  }
+
+  await resolveActiveCast(id);
+}
