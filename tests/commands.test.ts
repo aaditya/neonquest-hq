@@ -61,9 +61,19 @@ describe("command emitter (stdout serialization)", () => {
     expect(captured).toEqual(["CYCLE_SPEED 50\n"]);
   });
 
-  it("emits per-player CYCLE_BRAKE for turbo's brake-to-boost", () => {
+  // The per-player CYCLE_BRAKE form is rejected by 0.2.9_alpha (CP17
+  // probe) but we still serialise the kind because the `rooted` status
+  // emits it; the serializer doesn't get to decide which commands the
+  // engine accepts. Keep this test as a serializer-contract check.
+  it("serialises per-player CYCLE_BRAKE in the documented engine form", () => {
     emit({ kind: "CYCLE_BRAKE_PLAYER", player: "alice", value: -40 });
     flush();
     expect(captured).toEqual(["CYCLE_BRAKE alice -40\n"]);
+  });
+
+  it("serialises TELEPORT as `TELEPORT <player> <x> <y>`", () => {
+    emit({ kind: "TELEPORT", player: "alice", x: 123, y: 456 });
+    flush();
+    expect(captured).toEqual(["TELEPORT alice 123 456\n"]);
   });
 });

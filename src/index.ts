@@ -28,6 +28,8 @@ import { registerPositionLogFlusher, flush as flushPositionLog } from "./game/po
 import { registerRetentionSweeper } from "./game/retention/index.js";
 import { registerBotAutocaster } from "./game/bot-autocaster/index.js";
 import { registerLootAnalyticsRefresh } from "./game/loot-analytics/index.js";
+import { registerZoneTicker } from "./game/zones/index.js";
+import { registerTurboTicker } from "./game/spells/defs/turbo.js";
 import { maybeRunProbeAtBoot } from "./diag/probe.js";
 import { start as startTick, stop as stopTick } from "./runtime/tick.js";
 import { registerQueueFlusher } from "./armagetron/queue.js";
@@ -106,6 +108,8 @@ async function main(): Promise<void> {
   registerRetentionSweeper();
   registerBotAutocaster();
   registerLootAnalyticsRefresh();
+  registerZoneTicker();
+  registerTurboTicker();
   startTick();
 
   // CP17 engine probe. Gated on NQ_PROBE_COMMANDS=1 so production never

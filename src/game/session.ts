@@ -22,21 +22,30 @@ import { sayTo } from "../armagetron/commands.js";
 import { brand, info, stat } from "../armagetron/colors.js";
 import { removeAll as removeAllStatuses } from "./status/apply.js";
 import { clearAll as clearAllImmunities } from "./status/immunity.js";
-import { clearAllTurbos } from "./spells/defs/turbo.js";
 import { onPosition as lootOnPosition } from "./loot/anchors.js";
 import { recordPosition as logPosition, clearForPlayer as clearPositionCounter } from "./position-log/index.js";
+import {
+  onPosition as zoneOnPosition,
+  clearForPlayer as zoneClearForPlayer,
+  clearAll as clearAllZones,
+} from "./zones/index.js";
+import {
+  setPosition as setPositionRaw,
+  getPosition as getPositionRaw,
+  deletePosition,
+  type Position,
+} from "./positions.js";
 import { log } from "../log.js";
 
 export const active = new Set<string>();
 export const bots = new Set<string>();
 export const onGrid = new Set<string>();
 
-export interface Position {
-  x: number;
-  y: number;
-  t: number; // seconds since epoch
-}
-const positionMap = new Map<string, Position>();
+// Re-export so existing imports (`from "../session.js"`) keep working.
+// CP18c extracted the underlying store into ./positions.ts to break a
+// circular-import cycle through status effects.
+export type { Position };
+export const getPosition = getPositionRaw;
 
 // Diagnostic: log the first PLAYER_GRIDPOS event we receive per player so we
 // can verify the ladderlog flag is actually flowing. Logging every position
@@ -44,7 +53,7 @@ const positionMap = new Map<string, Position>();
 const firstPositionLogged = new Set<string>();
 
 export function setPosition(name: string, x: number, y: number): void {
-  positionMap.set(name, { x, y, t: Date.now() / 1000 });
+  setPositionRaw(name, x, y, Date.now() / 1000);
   if (!firstPositionLogged.has(name)) {
     firstPositionLogged.add(name);
     log.info("first position", { name, x, y });
@@ -55,10 +64,10 @@ export function setPosition(name: string, x: number, y: number): void {
   // CP8: sampled position log. Synchronous push to an in-memory buffer;
   // flush happens on the tick loop or on overflow.
   logPosition(name, x, y);
-}
-
-export function getPosition(name: string): Position | undefined {
-  return positionMap.get(name);
+  // CP18b: process-side zone registry. Tests proximity against any
+  // registered zone and fires onEnter / onTick / onExit. Synchronous;
+  // callbacks catch their own errors.
+  zoneOnPosition(name, x, y);
 }
 
 export async function onPlayerEntered(
@@ -94,10 +103,11 @@ export async function onPlayerLeft(name: string): Promise<void> {
   active.delete(name);
   bots.delete(name);
   onGrid.delete(name);
-  positionMap.delete(name);
+  deletePosition(name);
   removeAllStatuses(name);
   clearAllImmunities(name);
   clearPositionCounter(name);
+  zoneClearForPlayer(name);
   log.info("player left", { name });
 }
 
@@ -105,19 +115,22 @@ export function onPlayerEnteredSpectator(name: string): void {
   // Still active (connected), just no longer on the grid.
   onGrid.delete(name);
   removeAllStatuses(name);
+  zoneClearForPlayer(name);
   log.info("player became spectator", { name });
 }
 
 export function onDeath(name: string): void {
   onGrid.delete(name);
   removeAllStatuses(name);
+  zoneClearForPlayer(name);
 }
 
 export function onRoundStarted(): void {
-  // Per-player physics overrides (e.g. /turbo's brake flip) don't get reset
-  // by the global freestyle.sty re-INCLUDE, so each registered effect type
-  // is responsible for clearing its own state at round boundaries.
-  clearAllTurbos();
+  // The engine wipes its zone set at the round boundary; mirror that in
+  // our process-side registry so stale zone state doesn't outlive the
+  // round. Loot anchors live in their own module (not this registry) and
+  // re-emit themselves on the next tick.
+  clearAllZones();
   // Everyone connected respawns at round boundary. We can't distinguish
   // "joined the round" from "spectating this round" without extra events,
   // so we approximate: everyone in active OR bots is back on grid.

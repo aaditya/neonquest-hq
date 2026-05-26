@@ -4,6 +4,8 @@ import { get, listFor, reset } from "../src/game/status/state.js";
 import { register, reset as resetTick, tickOnce } from "../src/runtime/tick.js";
 import { registerStatusTicker } from "../src/game/status/tick.js";
 import { reset as resetQueue, flush as flushQueue } from "../src/armagetron/queue.js";
+import { setPosition } from "../src/game/positions.js";
+import { _resetPoisonState } from "../src/game/status/effects/poison.js";
 
 // We mock stdout for these tests because status onApply/onExpire emit
 // per-player physics commands.
@@ -18,6 +20,7 @@ describe("status engine", () => {
     reset();
     resetTick();
     resetQueue();
+    _resetPoisonState();
     stdoutSpy = silentStdout();
   });
 
@@ -62,14 +65,18 @@ describe("status engine", () => {
     expect(listFor("carol")).toEqual([]);
   });
 
-  it("emits CYCLE_RUBBER_PLAYER on poison ticks", () => {
+  it("spawns a trailing SPAWN_ZONE death on poison ticks (CP18d)", () => {
+    // Smoke test that the status engine's onTick drives the new dot path.
+    // The detailed mechanic — heading-driven offset, no-pulse-when-stationary
+    // — is exercised in tests/status-movement.test.ts.
+    setPosition("dave", 0, 0, 0);
     apply("dave", "poison", 60_000);
+    setPosition("dave", 10, 0, 0); // moved +10 on x → heading (1, 0)
     registerStatusTicker();
-    // Poison declares tickEveryMs=1000. At TICK_MS=33 that's 30 ticks per
-    // onTick invocation. Drive 30 to fire it once.
+    // Poison tickEveryMs=1000 → 30 frames at TICK_MS=33.
     for (let i = 0; i < 30; i++) tickOnce();
     flushQueue();
     const writes = stdoutSpy.mock.calls.map((args) => String(args[0]));
-    expect(writes.some((w) => w.startsWith("CYCLE_RUBBER dave "))).toBe(true);
+    expect(writes.some((w) => w.startsWith("SPAWN_ZONE death"))).toBe(true);
   });
 });

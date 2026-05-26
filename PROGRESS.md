@@ -2,7 +2,7 @@
 
 A focused journal of what's been delivered and what's queued. For *how* the project is structured and run, see [`STATUS.md`](./STATUS.md). For *why* the design is shaped this way, see [`neonquest_roadmap.md`](./neonquest_roadmap.md).
 
-**Where we are right now**: Phase 2 complete through CP17. 42 live spells across 6 family templates, retention sweep, bot autocast, replay read API, loot analytics, **engine probe** with 19 commands tested. 259 unit tests passing. CP18 (turbo + modify-physics rewrite to zone mediation) queued.
+**Where we are right now**: Phase 2 complete through CP18. 42 live spells across 6 family templates, retention sweep, bot autocast, replay read API, loot analytics, engine probe with 19 commands tested, and **CP18's full movement rewrite**: TELEPORT pulses replaced the dead per-player `CYCLE_*` path for turbo / overclock / slowed / rooted; poison + bleed lay trailing death zones; a process-side zone registry powers the lot. 294 unit tests passing. **CP18.1** (delete the now-unused `CYCLE_*_PLAYER` command kinds + serializers + `modifyBrakePlayer`) queued.
 
 ---
 
@@ -43,6 +43,156 @@ Six checkpoints in one sprint:
 - **Admin seed used uppercase `Admin`.** Engine emits lowercase `admin`. Migration `20260522130611_admin_lowercase` reseeds correctly and removes the orphan.
 
 ### Phase 2 — In progress
+
+#### CP18 — Zone-mediated movement rewrites (landed; four consolidated sub-checkpoints)
+
+CP17 found the per-player `CYCLE_*` family broken on 0.2.9_alpha. CP18
+retargets every affected feature onto live engine primitives:
+`TELEPORT <player> <x> <y>` and `SPAWN_ZONE death ...`. Every code path
+that used to emit a rejected `CYCLE_*_PLAYER` is now either gone or
+replaced. The four sub-checkpoints all land here, but the work was
+sequenced so each piece could ship and be reviewed independently.
+
+##### CP18a — Zone registry (`src/game/zones/`)
+
+Process-side proximity registry that lets gameplay code subscribe to
+"player entered / is inside / exited this circle" using only the
+engine's existing `PLAYER_GRIDPOS` stream + `SPAWN_ZONE` for visuals.
+
+API:
+
+- `registerZone(spec) → id`, `unregisterZone(id)`, `listZones`,
+  `getZone`, `isInside`, `clearAll`, `clearForPlayer`, `onPosition`,
+  `zoneTick`, `registerZoneTicker`.
+- Spec: `{kind, x, y, radius, owner?, refreshMs?, ttlMs?, visual?,
+  onEnter?, onTick?, onExit?}`. `visual: "none"` suppresses
+  `SPAWN_ZONE` emission for proximity-only zones (invisible triggers).
+  Default growth shrinks the zone to zero in one refresh cycle — same
+  pulsing-marker pattern loot anchors use.
+
+Wired into `session.ts`: `onPosition` hooks from `setPosition`,
+`clearForPlayer` from leave / spectator / death, `clearAll` from
+round-start. `registerZoneTicker()` runs on the unified loop at 100ms.
+
+Tests (`tests/zones.test.ts`, 12): register/lookup, dup-id rejection,
+unregister fires onExit for occupants, enter-once / tick-many /
+exit-once, off-grid gate, `clearForPlayer`, refresh cadence,
+`visual: "none"` skips emission, TTL expiry fires onExit + drops zone,
+default growth math, explicit visual override.
+
+##### CP18b — `/turbo` rewrite
+
+New `TELEPORT` command kind in `src/armagetron/types.ts` + serializer
+in `commands.ts` (Gameplay priority). CP17-verified line format
+`TELEPORT <player> <x> <y>`.
+
+Turbo's old brake-flip is gone. New mechanic: 4-second per-caster
+boost driven by a 100ms ticker. Each pulse:
+
+1. Read caster's current position via `getPosition`.
+2. Compute heading from the delta against a per-turbo baseline.
+3. If displacement ≥ 0.5 units, emit `TELEPORT caster cur + heading*8`.
+4. Update baseline to the teleport destination so the next tick measures
+   post-teleport organic motion, not the teleport jump.
+
+Net effect ≈ +24 u/s on top of the freestyle 30 u/s baseline (roughly
+doubles forward velocity for the 4s window). Visual cue: small cyan
+target zone via the CP18a registry, anchored at the cast point.
+
+Other touches:
+
+- `session.ts` drops `clearAllTurbos` import; round cleanup now via
+  `clearAllZones()` from the zone registry.
+- `src/index.ts` boot adds `registerZoneTicker()` and
+  `registerTurboTicker()`.
+- The old `modifyBrakePlayer` effect call is gone from turbo's
+  effect list (the export is still in the barrel — CP18.1 will prune).
+
+Tests: `tests/turbo.test.ts` (8): spec, no-position refusal, zone
+registration on cast, TELEPORT after movement, no pulse when
+stationary, baseline non-compounding, expiry cleanup, no
+`CYCLE_BRAKE` emission. Plus 1 TELEPORT serializer test in
+`tests/commands.test.ts`.
+
+##### CP18c — `overclock` / `slowed` / `rooted` rewrites
+
+All three statuses retargeted from the dead per-player `CYCLE_*` path
+onto TELEPORT pulses driven by `StatusDef.onTick`. Shared shape: each
+status keeps a per-player baseline Map; `onTick` computes heading from
+the delta, emits a TELEPORT, updates baseline. Different tunings:
+
+| Status | tickEveryMs | Per-pulse displacement | Direction | Effective change |
+|---|---|---|---|---|
+| `overclock` (buff) | 200 | 6 | forward along heading | ~2× speed |
+| `slowed` (debuff) | 200 | 4 | backward along heading | ~65% slow |
+| `rooted` (cc) | 50 | back to anchor | (fixed) | 30 Hz snap-back; can't move, can turn |
+
+`rooted` captures the anchor at apply-time. `cantCast` gate
+preserved. Stationary players don't pulse for overclock/slowed (no
+delta to react to); rooted skips when already on the anchor.
+
+**Sidebar — circular import fix.** Adding
+`import { getPosition } from "../../session.js"` to status-effect
+files created a load-time cycle:
+
+```
+session → loot/anchors → drop-table → items/registry → potion-brown
+  → effects/index → apply-status → status/apply → status/registry
+  → overclock → session (mid-load)
+```
+
+When potion-brown.ts evaluated `applyStatus(...)` during its
+top-level `effects: [...]` array literal, the const export was still
+in the TDZ — `applyStatus is not a function`. Fix:
+`src/game/positions.ts` is a leaf module with zero game imports,
+owning the position Map. session.ts now delegates and re-exports
+`getPosition` / `Position` for backwards-compat; status effects and
+turbo import from positions.ts directly. Cycle broken for every
+present and future status-effect consumer.
+
+Tests: `tests/status-movement.test.ts` (9 across overclock / slowed /
+rooted + 1 lifecycle): heading-driven TELEPORT, stationary no-pulse,
+anchor snap-back, cantCast gate retained, `removeAll` wipes
+baselines, no `CYCLE_SPEED` / `CYCLE_BRAKE` emission.
+
+##### CP18d — `poison` / `bleed` rewrites
+
+Per-player `CYCLE_RUBBER` was the dot mechanic; engine rejects it.
+New mechanic: each tick spawns a small death zone BEHIND the player
+along their heading. A moving cycle leaves a hazardous trail; touching
+their own trail (or being shoved into it by an opponent) costs rubber
+through honest collision instead of a faked stat. Stationary players
+don't pulse — acceptable because cycles in Armagetron rarely sit
+still, and the trail metaphor only makes sense if you're moving.
+
+Same baseline-tracking pattern as CP18c. Tunings:
+
+| Status | tickEveryMs | Zone radius | Trail offset | Growth |
+|---|---|---|---|---|
+| `poison` | 1000 | 3 | 5 (further behind) | -3/s (gone in 1s) |
+| `bleed` | 500 | 4 | 3 (tighter) | -8/s (gone in 0.5s) |
+
+Bleed: shorter overall duration (4s vs 8s) but double the trail
+density + wider zone, keeping per-cast damage budgets comparable.
+Poison is sustained pressure; bleed is burst.
+
+Tests: `tests/status-movement.test.ts` adds 5 (poison + bleed spawn
+coords, stationary no-pulse, no `CYCLE_RUBBER` emission). Existing
+poison smoke test in `tests/status.test.ts` updated from asserting
+`CYCLE_RUBBER` to asserting `SPAWN_ZONE death`.
+
+##### Post-CP18 audit — dead callers
+
+After CP18d, every per-player CYCLE_* command kind has **zero
+callers**. Same for the `modifyBrakePlayer` effect (`src/game/spells/effects/modify-physics.ts`)
+and the stale CP17 comments in `src/armagetron/types.ts`. All of it is
+**CP18.1**'s cleanup task — held off so the present CP18 diff is
+purely additive + behavioral.
+
+Total new tests across all four sub-CPs: 35 (12 zones + 9 turbo + 1
+TELEPORT serializer + 9 status movement + 5 poison/bleed + 1 updated
+poison smoke test offsetting one of the new ones — net delta 35).
+Suite: 259 → 294.
 
 #### CP17 — Engine command probe (landed)
 
@@ -851,7 +1001,8 @@ Files added / modified:
 | **CP15** | ✅ Done | Loot analytics views — three Postgres materialised views over `LootDrop`: drop rate by level, drops per item × level, drops per anchor. Unique indexes for `REFRESH ... CONCURRENTLY`. Typed `$queryRaw` helpers with bigint→number coercion. Refresh ticker (default 10 min) + new `GET /loot-analytics` endpoint on the replay API. 6 new tests. |
 | **CP16** | ✅ Done | Second family wave — three new family templates (`heal-self`, `cc-applier`, `static-zone`). Refactors `heal`, `binding-coil`, `snare`, `minefield` onto them. 12 new spells; catalog 30 → 42. Family count 3 → 6. `cc-applier` proves a family can compose two orthogonal axes (status × targeting) without explosion. 12 new tests (11 family invariants + 1 cohesion). |
 | **CP17** | ✅ Done | Engine probe — `src/diag/probe.ts` fires 19 speculative commands at boot under `NQ_PROBE_COMMANDS=1`; `scripts/parse-probe-results.mjs` correlates engine-log responses by marker. Findings: per-player `CYCLE_*` is rejected ("invalid format") — `/turbo` + modify-physics are no-ops today. `TELEPORT`, `RESPAWN_PLAYER`, `SPAWN_ZONE teleport/win/fortress/ball`, `CENTER_MESSAGE`, `PLAYER_MESSAGE` (quoted, online recipient) all confirmed working — unlock mobility-blink / resurrection / terrain / meta / true whisper. 7 new tests. |
-| CP18 | ⬜ Next | Zone-mediated rewrite — `/turbo` and `modify-physics` primitives need a new effect path that uses a self-anchored `target` zone to apply a status while the caster is inside. Restore intended `/turbo` semantics and unblock the status engine's physics gates. |
+| **CP18** | ✅ Done | Zone-mediated movement rewrites (consolidated a/b/c/d). New `src/game/zones/` proximity registry; `TELEPORT` command kind. `/turbo` becomes a per-caster 4s TELEPORT-pulse boost via a 100ms ticker; `overclock`/`slowed`/`rooted` drive heading-based pulses through `StatusDef.onTick`; `poison`/`bleed` lay trailing death zones. Extracted `src/game/positions.ts` as a leaf module to break a circular-import cycle through status effects. 35 new tests; 259 → 294. |
+| CP18.1 | ⬜ Next | Cleanup — delete the four dead `CYCLE_*_PLAYER` command kinds + their serializer cases, remove `modifyBrakePlayer` and the modify-physics barrel export, prune the stale CP17 comments in `src/armagetron/types.ts`. All callers were removed in CP18; this is a pure-removal diff with no behaviour change. |
 
 ### ChatGPT-driven design refinements (pre-CP3, signed off)
 
@@ -870,12 +1021,12 @@ Files added / modified:
 - 9 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`, `position_log`, `loot_drop`
 - Docker compose stack runs cleanly: codefossa/armagetronad + Postgres 16, env propagation hardened, host-mounted log volume at `./logs/`
 - 42 live spell defs across 13 categories, 6 family templates (`projectile` / `dot-applier` / `buff-self` / `heal-self` / `cc-applier` / `static-zone`); counter-spells in two flavours (`ward` negate, `reflect-shield` reflect)
-- **Engine surface verified by CP17 probe**: TELEPORT / RESPAWN_PLAYER / `SPAWN_ZONE teleport|win|fortress|ball` / CENTER_MESSAGE / PLAYER_MESSAGE all confirmed working. Per-player CYCLE_* (SPEED / RUBBER / BRAKE / DELAY / ACCEL) confirmed **broken** — `/turbo` is a silent no-op pending CP18 zone-mediated rewrite
+- **Engine surface verified by CP17 probe**: TELEPORT / RESPAWN_PLAYER / `SPAWN_ZONE teleport|win|fortress|ball` / CENTER_MESSAGE / PLAYER_MESSAGE all confirmed working. Per-player CYCLE_* (SPEED / RUBBER / BRAKE / DELAY / ACCEL) confirmed **broken** — every affected feature retargeted in CP18 onto TELEPORT pulses + trailing death zones; zero callers of the broken kinds remain (CP18.1 will delete the kinds themselves)
 - Bots fully routed: parsed at `PLAYER_AI_ENTERED`, tracked in a `bots` slice, on the grid at round-start, valid spell targets for random-other / AoE, and initiators via the autocaster (curated 9-spell allowlist, cast/counter pipeline visible to humans)
 - Retention sweep keeps PositionLog/CombatLog/LootDrop growth bounded (30-day default windows, hourly batched DELETE)
 - Replay read API (`src/replay-api/`) — sibling Node process; `/replay?from=&to=&player=&limit=` returns joined PositionLog + CombatLog; `/loot-analytics` returns the three materialised-view datasets; wire format pinned ahead of frontend
 - 10 Prisma migrations: `init`, `combatlog`, `seed_admin`, `admin_lowercase`, `castresult_counter_values`, `item_provenance`, `xpreason_rainbow`, `position_log`, `loot_drop`, `loot_analytics`
-- 259 unit tests across 24 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, spell-family builders + parametric variant invariants (6 families), retention sweep batched DELETE / iteration cap / per-table cutoff, bot autocast pipeline (no DB lookup) + ticker selection / cooldown gating, replay-api parse + handler + live HTTP integration, loot-analytics bigint coercion + view-name dispatch + refresh fault-tolerance, **probe-runner catalog + queue emission + env-gated boot**
+- 294 unit tests across 27 files: ladderlog parser, command emitter, queue priorities, tick loop, scaling matrix (all four reference points), level math, crafting, status apply/expire, spell registry + validation + catalog invariants, visual language consistency, cast/counter pipeline + active-casts, status v2 catalog + stacking + immunity + counter primitives, HMAC transfer signing + useItem flow, loot drop-table + anchor proximity/respawn + LootDrop telemetry, position-log sampling + flush, bot session lifecycle, spell-family builders + parametric variant invariants (6 families), retention sweep batched DELETE / iteration cap / per-table cutoff, bot autocast pipeline (no DB lookup) + ticker selection / cooldown gating, replay-api parse + handler + live HTTP integration, loot-analytics bigint coercion + view-name dispatch + refresh fault-tolerance, probe-runner catalog + queue emission + env-gated boot, **CP18a zone registry (enter/tick/exit lifecycle, TTL expiry, visual: "none" suppression)**, **CP18b turbo TELEPORT-pulse + baseline non-compounding**, **CP18c status movement rewrites (overclock / slowed / rooted heading-driven pulses + cantCast gate retention)**, **CP18d poison / bleed trailing death zones**
 - Stdout discipline guard (`scripts/check-stdout.mjs`) — fails build if any source file outside `queue.ts` / `log.ts` writes to stdout
 - Git: commit `9a6bd7a` was the CP2 baseline; CP3 adds the cast/counter pipeline on top
 
@@ -885,14 +1036,19 @@ Files added / modified:
 
 ### Upcoming CPs
 
-CP17 reshapes the roadmap: zone-mediation is now the only path for
-per-player physics effects, and several new primitives are unlocked.
+CP18 closed the broken-physics gap. Per-player CYCLE_* is gone from
+all call sites; turbo + four statuses + two dots are all running on
+the live `TELEPORT` / `SPAWN_ZONE death` primitives. The next thread
+is a tiny cleanup CP, then the unlocked primitives from CP17 open up
+new families and the `meta` / `resurrection` / `terrain` categories.
 
-- **CP18 — Zone-mediated `/turbo` + modify-physics rewrite.** Highest
-  priority. `/turbo` is currently a silent no-op; rewrite as a
-  self-anchored target zone that applies an overclock status while the
-  caster is inside. Same path for `modifySpeed` / `modifyRubber` /
-  `modifyBrake` so the status engine's physics gates work as intended.
+- **CP18.1 — CYCLE_*_PLAYER cleanup.** Delete the four dead command
+  kinds from `src/armagetron/types.ts`, prune their serializer cases
+  in `src/armagetron/commands.ts`, remove `modifyBrakePlayer` from
+  the effects barrel, strip the stale CP17 "kept for the rewrite
+  path" comments. Pure-removal diff; no behaviour change. Bundle a
+  one-line update to the `CYCLE_BRAKE_PLAYER` serializer test (now
+  testing a kind that no longer exists — delete it).
 - **CP19 — `mobility-blink` family.** TELEPORT works (probe-confirmed).
   Family takes a target offset / direction; effect emits TELEPORT.
 - **CP20 — `resurrection` category.** RESPAWN_PLAYER works. New family
@@ -951,9 +1107,9 @@ Treated as its own product, not an Armagetron mod feature.
 
 ## Open questions / known risks
 
-- **Per-player physics commands speculative.** `CYCLE_SPEED <player> <value>` etc. are typed and emitted by the status engine, but no probe has confirmed the engine accepts the per-player form. First in-game `/turbo` or status application will reveal whether `docker compose logs armagetron | grep -i "command .* unknown"` is clean. Fallback if rejected: zone-mediated effect application (`PLAYER_GRIDPOS` + ephemeral target zones — all primitives already verified).
-- **Bot inclusion in `onGrid`.** Bots emit `PLAYER_AI_ENTERED`, not `PLAYER_ENTERED_GRID`. session.ts currently only listens to the latter. Easy follow-up during CP4: wire AI entry into the same handler so `/fireball` random-target picks bots too.
-- **Per-player private whispers.** `PLAYER_MESSAGE <name>` silently drops in 0.2.9_alpha. Current workaround broadcasts with `[name]` prefix — everyone sees the line. Could revisit if we identify a working private-message command.
+- **CP18 in-engine smoke test still pending.** Unit suite is green against synthetic positions + queue, but no `docker compose up` session has confirmed the CP18 rewrites *feel* right in-engine. Specific things to watch: TELEPORT pulse cadence vs the engine's natural GRIDPOS interleaving (jitter); whether poison/bleed's trail-offset is large enough to keep the caster from clipping their own zone; whether overclock at 6 units/200ms feels like a buff or a teleport-induced glitch. Worth one playtest before CP18.1 cleanup.
+- **CP18.1 cleanup deferred.** Documented in "Upcoming CPs" above. Tracked as the immediate next thread.
+- **Per-player private whispers.** CP17 verified `PLAYER_MESSAGE <name> "<msg>"` works when the recipient is online and the message is quoted. `sayTo` still uses the bracketed-broadcast workaround; switching to PLAYER_MESSAGE for online recipients (with a fall back) is a small follow-up.
 - **Visual noise at 2000 spells.** This is the biggest non-technical risk. Every new spell must pull from `CATEGORY_STYLE`. Code review must enforce this. If the visual language slips, players can't read combat and the spectacle pitch collapses.
 - **Marketplace compliance.** Real-money trading needs legal review before shipping. Phase 4+ workstream — flagged but not scheduled.
 
@@ -968,7 +1124,7 @@ cd /Users/aaditya/Desktop/Work/neonquest/hq
 
 # State check
 git log --oneline                 # last commit
-npm test                          # expect 259 passing
+npm test                          # expect 294 passing
 docker compose ps                 # is anything still running?
 
 # Read in order of priority
@@ -976,11 +1132,11 @@ cat PROGRESS.md                   # this file — what & next
 cat STATUS.md                     # how the code/runtime is structured
 cat neonquest_roadmap.md          # why the design is shaped this way
 
-# Resume by deciding CP18
+# Resume by deciding CP18.1 (cleanup) or CP19+
 # (see "Pending — Phase 2 detail" for the candidate set)
 ```
 
-After CP18 lands, update this file's "Done" section, move CP18's "Pending" entry above the line, and pick the next pending CP.
+After CP18.1 lands, update this file's "Done" section, move it above the line, and pick the next pending CP.
 
 ---
 

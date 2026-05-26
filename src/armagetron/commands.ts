@@ -23,6 +23,7 @@ function priorityFor(cmd: Command): Priority {
     case "CYCLE_RUBBER_PLAYER":
     case "CYCLE_DELAY_PLAYER":
     case "CYCLE_BRAKE_PLAYER":
+    case "TELEPORT":
     case "INCLUDE":
       return Priority.Gameplay;
     case "SAY":
@@ -94,6 +95,12 @@ export function emit(cmd: Command, opts: EmitOpts = {}): void {
       return;
     case "CYCLE_BRAKE_PLAYER":
       emitLine(`CYCLE_BRAKE ${cmd.player} ${cmd.value}`, priority);
+      return;
+    case "TELEPORT":
+      // CP17-verified syntax: `TELEPORT <player> <x> <y>`. Requires an
+      // active grid; outside a round the engine reports
+      // "Must be called while a grid exists!" and no-ops.
+      emitLine(`TELEPORT ${cmd.player} ${cmd.x} ${cmd.y}`, priority);
       return;
     case "SPAWN_ZONE": {
       const target = cmd.targetSize ?? cmd.radius;

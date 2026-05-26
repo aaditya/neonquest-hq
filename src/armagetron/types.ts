@@ -45,6 +45,12 @@ export type Command =
   | { kind: "CYCLE_RUBBER_PLAYER"; player: string; value: number }
   | { kind: "CYCLE_DELAY_PLAYER"; player: string; value: number }
   | { kind: "CYCLE_BRAKE_PLAYER"; player: string; value: number }
+  // Direct player teleport. CP17-verified on 0.2.9_alpha: accepted when a
+  // grid exists. Replacement for the dead per-player CYCLE_* primitives —
+  // mobility and speed-boost effects (turbo, dash variants) all run through
+  // this now. Coordinates are Armagetron grid floats (rounded to ints for
+  // command-line cleanliness).
+  | { kind: "TELEPORT"; player: string; x: number; y: number }
   | { kind: "RAW"; line: string }
   | {
       kind: "SPAWN_ZONE";
